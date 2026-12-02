@@ -142,6 +142,20 @@ WPCONF
   "db import")
     exit 0
     ;;
+  "db query")
+    case "${3:-}" in
+      *"information_schema.views"*)
+        echo "st_abc_custom_view"
+        exit 0
+        ;;
+      *"information_schema.tables"*)
+        echo "st_abc_options"
+        echo "st_abc_posts"
+        exit 0
+        ;;
+    esac
+    exit 0
+    ;;
   "option pluck")
     if [ "${3:-}" = "staging_config" ] && [ "${4:-}" = "staging_prefix" ] && [ -f "$STUB_CONFIG_PREFIX_FILE" ]; then
       cat "$STUB_CONFIG_PREFIX_FILE"
@@ -271,26 +285,32 @@ assert_dir_exists "$TMP_ROOT/setup_ok/prod/staging/4242/wp-content/uploads" "upl
 assert_dir_exists "$TMP_ROOT/setup_ok/prod/staging/4242/wp-content/themes" "themes dir created"
 assert_dir_exists "$TMP_ROOT/setup_ok/prod/staging/4242/wp-content/plugins" "plugins dir created"
 assert_file_exists "$TMP_ROOT/setup_ok/prod/staging/4242/wp-content/index.php" "wp-content/index.php copied"
-assert_file_exists "$TMP_ROOT/setup_ok/prod/staging/4242/.export-sql" "schema dump created"
+assert_file_exists "$TMP_ROOT/setup_ok/prod/nfd-private/copy-create/.export-sql" "schema dump created inside nfd-private/copy-create"
+assert_file_absent "$TMP_ROOT/setup_ok/prod/staging/4242/.export-sql" "schema dump not exposed in web-served staging dir"
+assert_file_exists "$TMP_ROOT/setup_ok/prod/nfd-private/copy-create/setup-done" "setup-done marker written"
+assert_eq "abcdef0123456789abcdef0123456789" "$(cat "$TMP_ROOT/setup_ok/prod/nfd-private/copy-create/setup-done")" "setup-done marker carries job lock token"
 assert_file_exists "$TMP_ROOT/setup_ok/prod/staging/4242/wp-config.php" "wp-config.php created"
 assert_file_exists "$TMP_ROOT/setup_ok/prod/nfd-private/nfd-staging-command.lock" "staging lock kept after setup exit"
 setup_log=$(cat "$TMP_ROOT/setup_ok/stub.log")
 assert_contains "$setup_log" "core download --version=6.7.2 --force --skip-content" "core download passes --skip-content"
 assert_contains "$setup_log" "--dbprefix=st_abc_" "wp core config receives equal-length staging prefix"
+assert_contains "$setup_log" "--force --skip-themes" "wp core config passes --force for safe retry"
 
-echo "== create_staging_db rewrites/imports schema, copies data/triggers, removes .export-sql, keeps lock =="
+echo "== create_staging_db rewrites/imports schema, copies data/triggers, removes .export-sql, writes db-done, keeps lock =="
 db_case() {
   lock_check "abcdef0123456789abcdef0123456789"
   mkdir -p "$STAGING_DIR"
   printf '<?php\n$table_prefix = '\''st_abc_'\'';\n' > "$STAGING_DIR/wp-config.php"
-  printf 'CREATE TABLE `wp_abc_options` (id INT);\n' > "$STAGING_DIR/.export-sql"
+  printf 'CREATE TABLE `wp_abc_options` (id INT);\n' > "$PRODUCTION_DIR/nfd-private/copy-create/.export-sql"
   create_staging_db "create_staging_db" "tok" "$PRODUCTION_DIR" "$STAGING_DIR" "$PRODUCTION_URL" "$STAGING_URL" "1" "bh" "bh" "BH" "abcdef0123456789abcdef0123456789"
   echo "KEEP=$STAGING_LOCK_KEEP"
 }
 db_out=$(run_in_sandbox db_ok db_case)
 assert_contains "$db_out" '"status":"success"' "create_staging_db prints success JSON"
 assert_contains "$db_out" "KEEP=1" "create_staging_db sets STAGING_LOCK_KEEP=1"
-assert_file_absent "$TMP_ROOT/db_ok/prod/staging/4242/.export-sql" ".export-sql deleted after DB import"
+assert_file_absent "$TMP_ROOT/db_ok/prod/nfd-private/copy-create/.export-sql" "private .export-sql deleted after DB import"
+assert_file_exists "$TMP_ROOT/db_ok/prod/nfd-private/copy-create/db-done" "db-done completion marker written"
+assert_eq "abcdef0123456789abcdef0123456789" "$(cat "$TMP_ROOT/db_ok/prod/nfd-private/copy-create/db-done")" "db-done marker carries job lock token"
 assert_file_exists "$TMP_ROOT/db_ok/prod/nfd-private/nfd-staging-command.lock" "staging lock kept after db exit"
 db_log=$(cat "$TMP_ROOT/db_ok/stub.log")
 assert_contains "$db_log" "copy_table_data_server_side" "server-side table copy ran"
@@ -315,31 +335,34 @@ assert_contains "$fin_log" "search_replace_paced" "paced search-replace ran"
 assert_contains "$fin_log" "copy_staging_config_option" "staging_config imported to staging"
 assert_contains "$fin_log" "nfd_coming_soon true" "coming soon enabled on staging"
 
-echo "== create_staging_cleanup drops staging tables, clears options, removes partial dir, releases lock =="
+echo "== create_staging_cleanup drops staging views/tables, clears options/dumps, removes partial dir, releases lock =="
 cleanup_case() {
   lock_check "abcdef0123456789abcdef0123456789"
   mkdir -p "$STAGING_DIR/wp-content/uploads"
   printf '<?php\n$table_prefix = '\''st_abc_'\'';\n' > "$STAGING_DIR/wp-config.php"
+  touch "$PRODUCTION_DIR/nfd-private/copy-create/.export-sql"
   create_staging_cleanup "create_staging_cleanup" "tok" "$PRODUCTION_DIR" "$STAGING_DIR" "$PRODUCTION_URL" "$STAGING_URL" "1" "bh" "bh" "BH" "abcdef0123456789abcdef0123456789"
 }
 clean_out=$(run_in_sandbox clean_ok cleanup_case)
 assert_contains "$clean_out" '"status":"success"' "create_staging_cleanup returns success JSON"
 assert_file_absent "$TMP_ROOT/clean_ok/prod/staging/4242" "partial staging dir removed"
+assert_file_absent "$TMP_ROOT/clean_ok/prod/nfd-private/copy-create/.export-sql" "private .export-sql removed"
 assert_file_absent "$TMP_ROOT/clean_ok/prod/nfd-private/nfd-staging-command.lock" "staging lock released after cleanup"
 clean_log=$(cat "$TMP_ROOT/clean_ok/stub.log")
-assert_contains "$clean_log" "DROP TABLE" "staging tables dropped"
+assert_contains "$clean_log" "DROP VIEW IF EXISTS" "staging views dropped via wp db query"
+assert_contains "$clean_log" "SET FOREIGN_KEY_CHECKS=0; DROP TABLE IF EXISTS" "staging tables dropped with FK checks disabled"
 assert_contains "$clean_log" "option delete staging_config" "staging_config deleted"
 
-echo "== create_staging_cleanup NEVER drops production tables or deletes non-staging dir =="
+echo "== create_staging_cleanup NEVER drops production tables or deletes traversal/non-staging dir =="
 unsafe_cleanup_case() {
   lock_check "abcdef0123456789abcdef0123456789"
-  # Point STAGING_DIR outside <prod>/staging/ and use DB_PREFIX as prefix to verify both guards.
-  STAGING_DIR="$PRODUCTION_DIR"
+  # Point STAGING_DIR at a traversal path under <prod>/staging/.. and use DB_PREFIX as prefix.
+  STAGING_DIR="$PRODUCTION_DIR/staging/.."
   create_staging_cleanup "create_staging_cleanup" "tok" "$PRODUCTION_DIR" "$STAGING_DIR" "$PRODUCTION_URL" "$STAGING_URL" "1" "bh" "bh" "BH" "abcdef0123456789abcdef0123456789"
 }
 unsafe_out=$(run_in_sandbox clean_guard unsafe_cleanup_case)
 assert_contains "$unsafe_out" '"status":"success"' "guarded cleanup still completes cleanly"
-assert_dir_exists "$TMP_ROOT/clean_guard/prod" "production dir untouched by cleanup guard"
+assert_dir_exists "$TMP_ROOT/clean_guard/prod" "production dir untouched by traversal cleanup guard"
 unsafe_log=$(cat "$TMP_ROOT/clean_guard/stub.log")
 case "$unsafe_log" in
   *"DROP TABLE"*) fail "must not drop tables when prefix equals DB_PREFIX" "$unsafe_log" ;;

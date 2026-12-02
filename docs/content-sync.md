@@ -19,35 +19,41 @@ later deploy's delta recognises unchanged files).
 ### The stepped staging create
 
 In the UI, **create** uses the same chunked, polled architecture as a files deploy — driven by
-`includes/Copy/CreateStagingController.php` via `POST /newfold-staging/v1/staging/copy/advance?type=create`
-and a WP-Cron fallback (`CONTENT_COPY_CRON_HOOK`), so arbitrarily large sites do not hit FPM timeouts
-or the shared-host process reaper:
+`includes/Copy/CreateStagingController.php` (extending `AbstractSteppedCopyController`) via
+`POST /newfold-staging/v1/staging/copy/advance?type=create` and a WP-Cron fallback
+(`CONTENT_COPY_CRON_HOOK`), so arbitrarily large sites do not hit FPM timeouts or the shared-host
+process reaper:
 
 1. **setup** (bash: `create_staging_setup`) computes the equal-length staging prefix, creates
-   `$STAGING_DIR`, dumps schema-only `.export-sql`, downloads WordPress core with `--skip-content`
-   (or notifies the symlink-core watcher), and writes `wp-config.php`. Keeps the staging mutex
-   (`STAGING_LOCK_KEEP=1`).
+   `$STAGING_DIR`, dumps schema-only `.export-sql` inside `nfd-private/copy-create/`, downloads
+   WordPress core with `--skip-content` (or notifies the symlink-core watcher), writes
+   `wp-config.php`, and writes the `nfd-private/copy-create/setup-done` marker. Keeps the staging
+   mutex (`STAGING_LOCK_KEEP=1`).
 2. **copy** (PHP: `CopyEngine`, ~10s bursts) copies `uploads`, `themes`, and `plugins` from
    production into `$STAGING_DIR/wp-content` (`dest_suffix = ''`, `link_dest_root = null`, preserving
    mtimes) while refreshing the staging mutex on every burst.
-3. **db** (bash: `create_staging_db`) rewrites prefixes and normalizes foreign keys in `.export-sql`,
-   imports the schema, runs `copy_table_data_server_side`, copies triggers, renames prefix-dependent
-   keys, and removes `.export-sql`. Keeps the staging mutex.
+3. **db** (bash: `create_staging_db`) rewrites prefixes and normalizes foreign keys in
+   `nfd-private/copy-create/.export-sql`, imports the schema, runs `copy_table_data_server_side`,
+   copies triggers, renames prefix-dependent keys, removes `.export-sql`, and writes the
+   `nfd-private/copy-create/db-done` marker so a timeout after DB completion advances straight to
+   finalize. Keeps the staging mutex.
 4. **finalize** (bash: `create_staging_finalize`) sets `staging_environment` / `WP_ENVIRONMENT_TYPE`,
    runs `search_replace_paced`, imports `staging_config`, enables Coming Soon, flushes rewrites,
    rewrites `.htaccess`, writes the per-job `nfd-private/copy-create/finalized` completion marker,
    and releases the staging mutex.
 
-While a stepped create is in progress (`setup`, `copy`, `db`, or `finalize`):
-- `Staging::stagingExists()` returns `false` and `GET /staging` reports `createInProgress: true` so a
-  half-built staging directory is never exposed as a live staging site; reloading the Staging page
-  disables the Create button and shows an in-progress message while WP-Cron finishes in the background.
-- `StagingHealthCheck` skips repair so it does not remove or rebuild the in-progress `staging_config`.
+While a stepped create is in progress (`setup`, `copy`, `db`, or `finalize`) or left an uncleaned
+partial staging directory (e.g., after timing out stale):
+- `Staging::stagingExists()` returns `false` and (while active) `GET /staging` reports
+  `createInProgress: true` so a half-built staging directory is never exposed as a live staging site;
+  reloading the Staging page disables the Create button and shows an in-progress message while
+  WP-Cron finishes in the background.
+- `StagingHealthCheck` skips repair so it does not remove or rebuild the incomplete `staging_config`.
 - Conflicting staging commands are refused both in PHP (`Staging::runCommand()`) and at the bash
   mutex (`lock_check`).
-- PHP-side failures during `copy` (or restarting an abandoned job) run `create_staging_cleanup` to
-  drop staging tables, clear options, and remove the partial staging directory without touching
-  production.
+- PHP-side failures during `copy`, stale timeouts, or restarting an abandoned job run
+  `create_staging_cleanup` to drop staging views/tables via `wp db query`, clear options and
+  `.export-sql`, and remove the partial staging directory without touching production.
 
 `POST /newfold-staging/v1/staging` and `wp newfold staging create` remain on the synchronous legacy
 `create` path for backward compatibility.
@@ -55,20 +61,23 @@ While a stepped create is in progress (`setup`, `copy`, `db`, or `finalize`):
 ### The stepped staging clone
 
 In the UI, **clone** (re-cloning production into an existing staging site) also runs through the
-stepped, polled engine — driven by `includes/Copy/CloneStagingController.php` via
-`POST /newfold-staging/v1/staging/copy/advance?type=clone` and WP-Cron (`CONTENT_COPY_CRON_HOOK`):
+stepped, polled engine — driven by `includes/Copy/CloneStagingController.php` (extending
+`AbstractSteppedCopyController`) via `POST /newfold-staging/v1/staging/copy/advance?type=clone` and
+WP-Cron (`CONTENT_COPY_CRON_HOOK`):
 
 1. **setup** (bash: `clone_staging_setup`) sweeps any stale `-new`/`-old` trees on staging, dumps
-   schema-only `.export-sql`, and updates WordPress core on staging with `--skip-content`. Keeps the
-   staging mutex (`STAGING_LOCK_KEEP=1`).
+   schema-only `.export-sql` inside `nfd-private/copy-clone/`, updates WordPress core on staging with
+   `--skip-content`, and writes `nfd-private/copy-clone/setup-done`. Keeps the staging mutex
+   (`STAGING_LOCK_KEEP=1`).
 2. **copy** (PHP: `CopyEngine`, ~10s bursts) builds `$STAGING_DIR/wp-content/{uploads,themes,plugins}-new`
    with `link_dest_root = $STAGING_DIR/wp-content`, **hardlinking** files already identical on
    staging and only byte-copying changed or new files while refreshing the staging mutex on every
    burst.
 3. **db** (bash: `clone_staging_db`) saves the user's staging `session_tokens`, drops existing
-   staging tables/views, rewrites prefixes and normalizes foreign keys in `.export-sql`, imports the
-   schema, runs `copy_table_data_server_side`, copies triggers, renames prefix-dependent keys,
-   restores `session_tokens`, and removes `.export-sql`. Keeps the staging mutex.
+   staging tables/views, rewrites prefixes and normalizes foreign keys in
+   `nfd-private/copy-clone/.export-sql`, imports the schema, runs `copy_table_data_server_side`,
+   copies triggers, renames prefix-dependent keys, restores `session_tokens`, removes `.export-sql`,
+   and writes `nfd-private/copy-clone/db-done`. Keeps the staging mutex.
 4. **finalize** (bash: `clone_staging_finalize`) updates `staging_environment` / `WP_ENVIRONMENT_TYPE`,
    runs `search_replace_paced`, imports `staging_config`, enables Coming Soon, flushes rewrites,
    rewrites `.htaccess`, atomically promotes `-new` over staging via `finalize_new_content_dirs`,
@@ -321,10 +330,8 @@ monitor kills anything over roughly 1.3GB RSS.
 
 The delta copy and the instant renames keep a normal deploy short enough to finish between reaper runs;
 the old full-copy-then-delete could not on a large tree, and was observed being killed mid-deploy.
-Chunking the copy into bursts (above) removes the long-lived process altogether for a files deploy: no
-single step is unbounded except the aside delete, and that one is deliberately made safe to lose by
-releasing the mutex before it starts. Keeping per-deploy work proportional to the change set, not the
-total size, is what keeps it under that ceiling.
-
 Chunking the copy into bursts (above) removes the long-lived file-copy process for files deploy,
-create, and clone alike; only the server-side database copy step remains a single bash verb per job.
+create, and clone alike: no single copy step is unbounded except aside deletion (which runs after
+releasing the mutex), and only the server-side database copy step remains a single bash verb per job.
+Keeping per-deploy work proportional to the change set, not the total size, is what keeps it under
+that ceiling.

@@ -208,23 +208,28 @@ setup_out=$(run_in_sandbox setup_ok setup_case)
 assert_contains "$setup_out" '"status":"success"' "clone_staging_setup prints success JSON"
 assert_contains "$setup_out" "KEEP=1" "clone_staging_setup sets STAGING_LOCK_KEEP=1"
 assert_file_absent "$TMP_ROOT/setup_ok/prod/staging/4242/wp-content/uploads-new" "stale uploads-new swept"
-assert_file_exists "$TMP_ROOT/setup_ok/prod/staging/4242/.export-sql" "schema dump created"
+assert_file_exists "$TMP_ROOT/setup_ok/prod/nfd-private/copy-clone/.export-sql" "schema dump created inside nfd-private/copy-clone"
+assert_file_absent "$TMP_ROOT/setup_ok/prod/staging/4242/.export-sql" "schema dump not exposed in web-served staging dir"
+assert_file_exists "$TMP_ROOT/setup_ok/prod/nfd-private/copy-clone/setup-done" "setup-done marker written"
+assert_eq "abcdef0123456789abcdef0123456789" "$(cat "$TMP_ROOT/setup_ok/prod/nfd-private/copy-clone/setup-done")" "setup-done marker carries job token"
 assert_file_exists "$TMP_ROOT/setup_ok/prod/nfd-private/nfd-staging-command.lock" "staging lock kept after setup"
 setup_log=$(cat "$TMP_ROOT/setup_ok/stub.log")
 assert_contains "$setup_log" "core download --version=6.7.2 --force --path=" "core download targets staging dir"
 assert_contains "$setup_log" "--skip-content" "core download passes --skip-content"
 
-echo "== clone_staging_db preserves sessions, drops/imports schema, copies data/triggers, removes dump, keeps lock =="
+echo "== clone_staging_db preserves sessions, drops/imports schema, copies data/triggers, removes dump, writes db-done, keeps lock =="
 db_case() {
   lock_check "abcdef0123456789abcdef0123456789"
-  printf 'CREATE TABLE `wp_abc_options` (id INT);\n' > "$STAGING_DIR/.export-sql"
+  printf 'CREATE TABLE `wp_abc_options` (id INT);\n' > "$PRODUCTION_DIR/nfd-private/copy-clone/.export-sql"
   clone_staging_db "clone_staging_db" "tok" "$PRODUCTION_DIR" "$STAGING_DIR" "$PRODUCTION_URL" "$STAGING_URL" "7" "bh" "bh" "BH" "abcdef0123456789abcdef0123456789"
   echo "KEEP=$STAGING_LOCK_KEEP"
 }
 db_out=$(run_in_sandbox db_ok db_case)
 assert_contains "$db_out" '"status":"success"' "clone_staging_db prints success JSON"
 assert_contains "$db_out" "KEEP=1" "clone_staging_db sets STAGING_LOCK_KEEP=1"
-assert_file_absent "$TMP_ROOT/db_ok/prod/staging/4242/.export-sql" ".export-sql deleted"
+assert_file_absent "$TMP_ROOT/db_ok/prod/nfd-private/copy-clone/.export-sql" "private .export-sql deleted"
+assert_file_exists "$TMP_ROOT/db_ok/prod/nfd-private/copy-clone/db-done" "db-done marker written"
+assert_eq "abcdef0123456789abcdef0123456789" "$(cat "$TMP_ROOT/db_ok/prod/nfd-private/copy-clone/db-done")" "db-done marker carries job token"
 assert_file_exists "$TMP_ROOT/db_ok/prod/nfd-private/nfd-staging-command.lock" "staging lock kept after db"
 db_log=$(cat "$TMP_ROOT/db_ok/stub.log")
 assert_contains "$db_log" "user meta get 7 session_tokens" "session tokens read before drop"
@@ -253,17 +258,33 @@ assert_contains "$fin_log" "search_replace_paced" "paced search-replace ran"
 assert_contains "$fin_log" "copy_staging_config_option" "staging_config imported"
 assert_contains "$fin_log" "finalize_new_content_dirs" "atomic content swap ran on staging"
 
+echo "== clone_staging_db failure removes private .export-sql and -new dirs =="
+db_fail_case() {
+  lock_check "abcdef0123456789abcdef0123456789"
+  mkdir -p "$STAGING_DIR/wp-content/uploads-new"
+  touch "$STAGING_DIR/wp-content/uploads-new/partial.txt"
+  printf 'CREATE TABLE `wp_abc_options` (id INT);\n' > "$PRODUCTION_DIR/nfd-private/copy-clone/.export-sql"
+  copy_table_data_server_side() { return 1; }
+  clone_staging_db "clone_staging_db" "tok" "$PRODUCTION_DIR" "$STAGING_DIR" "$PRODUCTION_URL" "$STAGING_URL" "7" "bh" "bh" "BH" "abcdef0123456789abcdef0123456789"
+}
+db_fail_out=$(run_in_sandbox db_fail db_fail_case || true)
+assert_contains "$db_fail_out" '"status":"error"' "clone_staging_db failure prints error JSON"
+assert_file_absent "$TMP_ROOT/db_fail/prod/nfd-private/copy-clone/.export-sql" "private .export-sql cleaned on DB failure"
+assert_file_absent "$TMP_ROOT/db_fail/prod/staging/4242/wp-content/uploads-new" "uploads-new cleaned on DB failure"
+assert_file_absent "$TMP_ROOT/db_fail/prod/nfd-private/copy-clone/db-done" "db-done not written on DB failure"
+
 echo "== clone_staging_cleanup sweeps -new and .export-sql without deleting staging dir, releases lock =="
 cleanup_case() {
   lock_check "abcdef0123456789abcdef0123456789"
   mkdir -p "$STAGING_DIR/wp-content/uploads-new"
-  touch "$STAGING_DIR/wp-content/uploads-new/partial.txt" "$STAGING_DIR/.export-sql"
+  touch "$STAGING_DIR/wp-content/uploads-new/partial.txt" "$PRODUCTION_DIR/nfd-private/copy-clone/.export-sql" "$STAGING_DIR/.export-sql"
   clone_staging_cleanup "clone_staging_cleanup" "tok" "$PRODUCTION_DIR" "$STAGING_DIR" "$PRODUCTION_URL" "$STAGING_URL" "7" "bh" "bh" "BH" "abcdef0123456789abcdef0123456789"
 }
 clean_out=$(run_in_sandbox clean_ok cleanup_case)
 assert_contains "$clean_out" '"status":"success"' "clone_staging_cleanup prints success JSON"
 assert_file_absent "$TMP_ROOT/clean_ok/prod/staging/4242/wp-content/uploads-new" "partial uploads-new removed"
-assert_file_absent "$TMP_ROOT/clean_ok/prod/staging/4242/.export-sql" ".export-sql removed"
+assert_file_absent "$TMP_ROOT/clean_ok/prod/nfd-private/copy-clone/.export-sql" "private .export-sql removed"
+assert_file_absent "$TMP_ROOT/clean_ok/prod/staging/4242/.export-sql" "legacy .export-sql removed"
 assert_file_exists "$TMP_ROOT/clean_ok/prod/staging/4242/wp-config.php" "existing staging site preserved"
 assert_file_absent "$TMP_ROOT/clean_ok/prod/nfd-private/nfd-staging-command.lock" "staging lock released"
 

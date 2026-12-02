@@ -12,7 +12,8 @@ const {
 	clone,
 	cloneConfirm,
 	cloneDescription,
-	cloneStagingSite
+	cloneStagingSite,
+	cloningStagingSite,
 } = getProductionSiteText();
 
 const ProductionSite = ({
@@ -28,6 +29,7 @@ const ProductionSite = ({
 	return (
 		<Container.SettingsField
 			title={title}
+			description={ hasStaging && cloneInProgress ? cloningStagingSite : undefined }
 			className="newfold-staging-production-site-container"
 		>
 			<Radio

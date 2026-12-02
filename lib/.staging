@@ -3269,6 +3269,9 @@ create() {
 create_staging_setup() {
   log "INFO" "create_staging_setup" "[STEP] Start."
 
+  local job_dir="${PRODUCTION_DIR%/}/nfd-private/copy-create"
+  local export_sql="${job_dir}/.export-sql"
+
   STAGING_PREFIX=$(compute_staging_prefix "$DB_PREFIX")
   log "INFO" "create_staging_setup" "[STEP] Staging table prefix: ${DB_PREFIX} -> ${STAGING_PREFIX}"
   set_staging_config_value production_prefix "$DB_PREFIX"
@@ -3296,16 +3299,17 @@ create_staging_setup() {
 
   log "INFO" "create_staging_setup" "[STEP] Create staging directory."
   set +e
-  mkdir -p "$STAGING_DIR"
+  mkdir -p "$STAGING_DIR" "$job_dir"
   MKDIR_STATUS=$?
   set -e
-  if [ $MKDIR_STATUS -ne 0 ] || [ ! -d "$STAGING_DIR" ]; then
+  if [ $MKDIR_STATUS -ne 0 ] || [ ! -d "$STAGING_DIR" ] || [ ! -d "$job_dir" ]; then
     log "ERROR" "create_staging_setup:mkdir" "Unable to create staging directory."
     delete_temp_staging 1 "Unable to create staging directory."
   fi
 
   log "INFO" "create_staging_setup" "[STEP] Export database schema."
-  if ! dump_schema_only "$STAGING_DIR/.export-sql" "create:db_export" "$PRODUCTION_DIR" "$PRODUCTION_TABLES"; then
+  if ! dump_schema_only "$export_sql" "create:db_export" "$PRODUCTION_DIR" "$PRODUCTION_TABLES"; then
+    rm -f "$export_sql" 2>/dev/null || true
     delete_temp_staging 1 "Unable to export database schema."
   fi
 
@@ -3318,6 +3322,7 @@ create_staging_setup() {
     log "ERROR" "create_staging_setup:set_env_prod" "Output: $ENV_OUTPUT"
   fi
   if [ $ENV_STATUS -ne 0 ]; then
+    rm -f "$export_sql" 2>/dev/null || true
     delete_temp_staging 1 "Unable to set environment."
   fi
 
@@ -3327,6 +3332,7 @@ create_staging_setup() {
   CD2_STATUS=$?
   set -e
   if [ $CD2_STATUS -ne 0 ]; then
+    rm -f "$export_sql" 2>/dev/null || true
     delete_temp_staging 2 "Unable to move to staging directory."
   fi
 
@@ -3343,9 +3349,10 @@ create_staging_setup() {
       log "ERROR" "create_staging_setup:core_download" "Output: $CORE_OUTPUT"
     fi
     if [ $CORE_STATUS -ne 0 ]; then
+      rm -f "$export_sql" 2>/dev/null || true
       delete_temp_staging 2 "Unable to install WordPress in staging directory."
     fi
-    sync_php_ai_client "$PRODUCTION_DIR" "$STAGING_DIR" "delete_temp_staging 2 'Unable to sync php-ai-client.'"
+    sync_php_ai_client "$PRODUCTION_DIR" "$STAGING_DIR" "rm -f '$export_sql' 2>/dev/null || true; delete_temp_staging 2 'Unable to sync php-ai-client.'"
   fi
 
   # Ensure wp-content roots exist so CopyEngine has destinations even when a production dir is empty.
@@ -3354,6 +3361,7 @@ create_staging_setup() {
   CONTENT_DIR_STATUS=$?
   set -e
   if [ $CONTENT_DIR_STATUS -ne 0 ]; then
+    rm -f "$export_sql" 2>/dev/null || true
     delete_temp_staging 2 "Unable to create wp-content directories."
   fi
   if [ -f "$PRODUCTION_DIR/wp-content/index.php" ]; then
@@ -3362,14 +3370,21 @@ create_staging_setup() {
 
   log "INFO" "create_staging_setup" "[STEP] Set core config."
   set +e
-  CONFIG_OUTPUT=$(wp core config --dbhost="$DB_HOST" --dbname="$DB_NAME" --dbuser="$DB_USER" --dbpass="$DB_PASS" --dbprefix="$STAGING_PREFIX" --skip-themes --skip-plugins --quiet 2>&1)
+  CONFIG_OUTPUT=$(wp core config --dbhost="$DB_HOST" --dbname="$DB_NAME" --dbuser="$DB_USER" --dbpass="$DB_PASS" --dbprefix="$STAGING_PREFIX" --force --skip-themes --skip-plugins --quiet 2>&1)
   CONFIG_STATUS=$?
   set -e
   if [ -n "$CONFIG_OUTPUT" ]; then
     log "ERROR" "create_staging_setup:core_config" "Output: $CONFIG_OUTPUT"
   fi
   if [ $CONFIG_STATUS -ne 0 ]; then
+    rm -f "$export_sql" 2>/dev/null || true
     delete_temp_staging 2 "Unable to configure WordPress."
+  fi
+
+  # Record deterministic completion marker so a poll after an FPM/gateway timeout advances straight
+  # to PHASE_COPY without re-running setup or overwriting staging_config.
+  if [ -d "$job_dir" ] && [ -n "${11:-}" ]; then
+    printf '%s' "${11}" > "${job_dir}/setup-done" 2>/dev/null || true
   fi
 
   # The job continues in PHP (CopyEngine bursts) and then in later verbs, so keep the mutex.
@@ -3382,11 +3397,15 @@ create_staging_setup() {
 create_staging_db() {
   log "INFO" "create_staging_db" "[STEP] Start."
 
+  local job_dir="${PRODUCTION_DIR%/}/nfd-private/copy-create"
+  local export_sql="${job_dir}/.export-sql"
+
   set +e
   cd "$STAGING_DIR"
   CD_STATUS=$?
   set -e
   if [ $CD_STATUS -ne 0 ]; then
+    rm -f "$export_sql" 2>/dev/null || true
     delete_temp_staging 2 "Unable to move to staging directory."
   fi
 
@@ -3395,18 +3414,20 @@ create_staging_db() {
   log "INFO" "create_staging_db" "[STEP] Using staging table prefix: ${STAGING_PREFIX}"
 
   log "INFO" "create_staging_db" "[STEP] Update prefix SQL."
-  if [ ! -f "$STAGING_DIR/.export-sql" ]; then
-    log "ERROR" "create_staging_db:update_prefix_sql" "SQL export file not found: $STAGING_DIR/.export-sql"
-    delete_temp_staging 2 "SQL export file not found."
+  if [ ! -f "$export_sql" ]; then
+    log "ERROR" "create_staging_db:update_prefix_sql" "SQL export file not found: $export_sql"
+    delete_temp_staging 3 "SQL export file not found."
   fi
-  if ! rewrite_dump_prefixes "$STAGING_DIR/.export-sql" "$DB_PREFIX" "$STAGING_PREFIX" "staging_" 1 "$PRODUCTION_TABLES"; then
+  if ! rewrite_dump_prefixes "$export_sql" "$DB_PREFIX" "$STAGING_PREFIX" "staging_" 1 "$PRODUCTION_TABLES"; then
     log "ERROR" "create_staging_db:update_prefix_sql" "Unable to update database prefix."
+    rm -f "$export_sql" 2>/dev/null || true
     delete_temp_staging 2 "Unable to update database prefix."
   fi
 
   log "INFO" "create_staging_db:update_prefix_sql" "Normalizing/uniquifying constraint names for staging"
-  if ! normalize_fk_names "$STAGING_DIR/.export-sql" "create:update_prefix_sql" "staging_"; then
+  if ! normalize_fk_names "$export_sql" "create:update_prefix_sql" "staging_"; then
     log "ERROR" "create_staging_db:update_prefix_sql" "Unable to normalize constraint names."
+    rm -f "$export_sql" 2>/dev/null || true
     delete_temp_staging 2 "Unable to normalize constraint names."
   fi
 
@@ -3414,39 +3435,49 @@ create_staging_db() {
   local import_charset
   import_charset=$(resolve_db_charset "$STAGING_DIR")
   set +e
-  IMPORT_OUTPUT=$(wp db import "$STAGING_DIR/.export-sql" --default-character-set="$import_charset" --skip-themes --skip-plugins --quiet 2>&1)
+  IMPORT_OUTPUT=$(wp db import "$export_sql" --default-character-set="$import_charset" --skip-themes --skip-plugins --quiet 2>&1)
   IMPORT_STATUS=$?
   set -e
   if [ $IMPORT_STATUS -ne 0 ] || echo "$IMPORT_OUTPUT" | grep -qE "ERROR [0-9]+ \(.*\)"; then
     while IFS= read -r line; do
       [ "$line" != "0" ] && [ -n "$line" ] && log "ERROR" "create_staging_db:db_import" "Output: $line"
     done <<< "$IMPORT_OUTPUT"
+    rm -f "$export_sql" 2>/dev/null || true
     delete_temp_staging 3 "Unable to import database schema."
   fi
 
   log "INFO" "create_staging_db" "[STEP] Copy table data."
   if ! copy_table_data_server_side "$PRODUCTION_DIR" "$DB_PREFIX" "$STAGING_PREFIX" "create:copy_data" "$PRODUCTION_TABLES"; then
+    rm -f "$export_sql" 2>/dev/null || true
     delete_temp_staging 3 "Unable to copy table data to staging."
   fi
 
   log "INFO" "create_staging_db" "[STEP] Copy triggers."
   if ! copy_triggers "$PRODUCTION_DIR" "$STAGING_DIR" "$PRODUCTION_TABLES" "$DB_PREFIX" "$STAGING_PREFIX" "staging_" "create:copy_triggers"; then
+    rm -f "$export_sql" 2>/dev/null || true
     delete_temp_staging 3 "Unable to copy triggers to staging."
   fi
 
   log "INFO" "create_staging_db" "[STEP] Rename prefix-dependent keys in staging DB."
   if ! rename_prefixed_keys_to_staging "$STAGING_DIR" "create:rename_prefixed_keys"; then
+    rm -f "$export_sql" 2>/dev/null || true
     delete_temp_staging 3 "Unable to rename prefix-dependent keys in staging DB."
   fi
 
   log "INFO" "create_staging_db" "[STEP] Delete SQL export."
   set +e
-  rm -f "$STAGING_DIR/.export-sql" > /dev/null 2>&1
+  rm -f "$export_sql" > /dev/null 2>&1
   RM_STATUS=$?
   set -e
   if [ $RM_STATUS -ne 0 ]; then
     log "ERROR" "create_staging_db:delete_sql_export" "Unable to delete SQL export file."
     delete_temp_staging 3 "Unable to delete SQL export file."
+  fi
+
+  # Record deterministic completion marker so a poll after a gateway timeout advances straight to
+  # PHASE_FINALIZE instead of re-entering create_staging_db after .export-sql was already deleted.
+  if [ -d "$job_dir" ] && [ -n "${11:-}" ]; then
+    printf '%s' "${11}" > "${job_dir}/db-done" 2>/dev/null || true
   fi
 
   # Finalize still needs to run under this job's hold.
@@ -3566,27 +3597,40 @@ create_staging_cleanup() {
     cleanup_prefix=$(awk -F"['\"]" '/^[[:space:]]*\$table_prefix[[:space:]]*=/ {print $2; exit}' "$STAGING_DIR/wp-config.php" 2>/dev/null || true)
   fi
   if [ -z "$cleanup_prefix" ] && [ -n "$PRODUCTION_DIR" ]; then
-    cleanup_prefix=$(wp option pluck staging_config staging_prefix --path="$PRODUCTION_DIR" --skip-themes --skip-plugins 2>/dev/null | tr -d '\r\n' || true)
+    cleanup_prefix=$(wp option pluck staging_config staging_prefix --path="$PRODUCTION_DIR" --skip-themes --skip-plugins 2>/dev/null | tr -d '\r' | awk 'NF{v=$0} END{print v}' || true)
   fi
+  # Strictly require an identifier-shaped prefix before interpolating into SQL LIKE.
+  cleanup_prefix=$(printf '%s' "$cleanup_prefix" | tr -d '\r' | awk 'NF{v=$0} END{print v}')
+  case "$cleanup_prefix" in
+    ''|*[!A-Za-z0-9_]*) cleanup_prefix='' ;;
+  esac
 
   set +e
-  # Drop staging tables only when a distinct, non-empty staging prefix was found.
-  if [ -n "$cleanup_prefix" ] && [ "$cleanup_prefix" != "$DB_PREFIX" ] && [ -f "$PRODUCTION_DIR/wp-config.php" ]; then
-    local wp_config="$PRODUCTION_DIR/wp-config.php"
-    local db_name db_user db_pass db_host drop_like
-    db_name=$(grep DB_NAME "$wp_config" | cut -d \' -f 4)
-    db_user=$(grep DB_USER "$wp_config" | cut -d \' -f 4)
-    db_pass=$(grep DB_PASSWORD "$wp_config" | cut -d \' -f 4)
-    db_host=$(grep DB_HOST "$wp_config" | cut -d \' -f 4)
-    if [ -n "$db_name" ] && [ -n "$db_user" ]; then
-      drop_like=$(printf '%s' "$cleanup_prefix" | sed 's/[_%]/\\&/g')
-      local tbl
-      while IFS= read -r tbl; do
-        [ -n "$tbl" ] || continue
-        mysql -h "$db_host" -u "$db_user" -p"$db_pass" "$db_name" -e "DROP TABLE \`${tbl}\`;" 2>/dev/null
-      done < <(mysql -h "$db_host" -u "$db_user" -p"$db_pass" "$db_name" -e "SHOW TABLES LIKE '${drop_like}%';" 2>/dev/null | tail -n +2)
-      log "INFO" "create_staging_cleanup" "Dropped staging tables matching prefix ${cleanup_prefix}."
-    fi
+  # Drop staging views and tables via wp db query (handles host:port, sockets, double-quoted
+  # wp-config.php, and avoids exposing DB credentials on process lists) only when a distinct,
+  # valid staging prefix was resolved.
+  if [ -n "$cleanup_prefix" ] && [ "$cleanup_prefix" != "$DB_PREFIX" ] && [ -n "$PRODUCTION_DIR" ] && [ -d "$PRODUCTION_DIR" ]; then
+    local drop_like view tbl
+    drop_like=$(printf '%s' "$cleanup_prefix" | sed 's/[_%]/\\&/g')
+    while IFS= read -r view; do
+      [ -n "$view" ] || continue
+      wp db query "DROP VIEW IF EXISTS \`${view}\`;" --path="$PRODUCTION_DIR" --skip-themes --skip-plugins --quiet 2>/dev/null
+    done < <(wp db query "SELECT table_name FROM information_schema.views WHERE table_schema=DATABASE() AND table_name LIKE '${drop_like}%' ESCAPE '\\\\';" --skip-column-names --path="$PRODUCTION_DIR" --skip-themes --skip-plugins --quiet 2>/dev/null)
+    while IFS= read -r tbl; do
+      [ -n "$tbl" ] || continue
+      wp db query "SET FOREIGN_KEY_CHECKS=0; DROP TABLE IF EXISTS \`${tbl}\`;" --path="$PRODUCTION_DIR" --skip-themes --skip-plugins --quiet 2>/dev/null
+    done < <(wp db query "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' AND table_name LIKE '${drop_like}%' ESCAPE '\\\\';" --skip-column-names --path="$PRODUCTION_DIR" --skip-themes --skip-plugins --quiet 2>/dev/null)
+    log "INFO" "create_staging_cleanup" "Dropped staging views/tables matching prefix ${cleanup_prefix}."
+  fi
+
+  local prod_norm="${PRODUCTION_DIR%/}"
+  local staging_norm="${STAGING_DIR%/}"
+
+  if [ -n "$prod_norm" ]; then
+    rm -f "${prod_norm}/nfd-private/copy-create/.export-sql"
+  fi
+  if [ -n "$staging_norm" ]; then
+    rm -f "${staging_norm}/.export-sql"
   fi
 
   if [ -n "$PRODUCTION_DIR" ] && [ -d "$PRODUCTION_DIR" ]; then
@@ -3594,12 +3638,13 @@ create_staging_cleanup() {
     wp option delete staging_environment --path="$PRODUCTION_DIR" --skip-themes --skip-plugins --quiet 2>/dev/null
   fi
 
-  # Guard against removing anything outside <production>/staging/<id>.
-  local prod_norm="${PRODUCTION_DIR%/}"
-  local staging_norm="${STAGING_DIR%/}"
-  if [ -n "$staging_norm" ] && [ -n "$prod_norm" ] && [[ "$staging_norm" == "${prod_norm}/staging/"* ]] && [ -d "$staging_norm" ]; then
-    rm -rf "$staging_norm"
-    log "INFO" "create_staging_cleanup" "Removed partial staging directory ${staging_norm}."
+  # Guard strictly against removing anything outside a direct <production>/staging/<id> child.
+  if [ -n "$staging_norm" ] && [ -n "$prod_norm" ] && [[ "$staging_norm" == "${prod_norm}/staging/"* ]]; then
+    local rel_staging="${staging_norm#${prod_norm}/staging/}"
+    if [ -n "$rel_staging" ] && [[ "$rel_staging" != *"/"* ]] && [ "$rel_staging" != "." ] && [ "$rel_staging" != ".." ] && [ -d "$staging_norm" ]; then
+      rm -rf "$staging_norm"
+      log "INFO" "create_staging_cleanup" "Removed partial staging directory ${staging_norm}."
+    fi
   fi
   set -e
 
@@ -3875,7 +3920,12 @@ clone() {
 clone_staging_setup() {
   log "INFO" "clone_staging_setup" "[STEP] Start."
 
+  local job_dir="${PRODUCTION_DIR%/}/nfd-private/copy-clone"
+  local export_sql="${job_dir}/.export-sql"
+
   cd "$PRODUCTION_DIR" || error 'Unable to move to production directory.'
+
+  mkdir -p "$job_dir" || error 'Unable to create clone job directory.'
 
   cleanup_failed_new_content_dirs "$STAGING_DIR"
   for d in uploads themes plugins; do
@@ -3884,7 +3934,8 @@ clone_staging_setup() {
   done
 
   log "INFO" "clone_staging_setup" "[STEP] Export database schema."
-  if ! dump_schema_only "$STAGING_DIR/.export-sql" "clone:db_export" "$PRODUCTION_DIR" "$PRODUCTION_TABLES"; then
+  if ! dump_schema_only "$export_sql" "clone:db_export" "$PRODUCTION_DIR" "$PRODUCTION_TABLES"; then
+    rm -f "$export_sql" 2>/dev/null || true
     error "Unable to export database schema."
   fi
 
@@ -3893,13 +3944,28 @@ clone_staging_setup() {
     echo "path=$STAGING_DIR" > "/nfssys/etc/wp_symink_watch/$(whoami).notify"
   else
     WP_VER=$(wp core version 2>/dev/null | tr -d '\n')
-    [ -n "$WP_VER" ] || error 'Unable to get WP version.'
+    if [ -z "$WP_VER" ]; then
+      rm -f "$export_sql" 2>/dev/null || true
+      error 'Unable to get WP version.'
+    fi
     # --skip-content is load-bearing here: CopyEngine hardlinks unchanged files from staging's
     # existing wp-content into "-new", and extracting stock bundled themes/plugins would overwrite
     # staging's content before CopyEngine reads/hardlinks it.
-    run_or_fail "clone_staging_setup:core_download" "Unable to install WordPress in staging directory." \
-      wp core download --version="$WP_VER" --force --path="$STAGING_DIR" --skip-content --skip-themes --skip-plugins --quiet
+    set +e
+    local CORE_OUT
+    CORE_OUT=$(wp core download --version="$WP_VER" --force --path="$STAGING_DIR" --skip-content --skip-themes --skip-plugins --quiet 2>&1)
+    local CORE_STATUS=$?
+    set -e
+    if [ $CORE_STATUS -ne 0 ]; then
+      [ -n "$CORE_OUT" ] && log "ERROR" "clone_staging_setup:core_download" "Output: $CORE_OUT"
+      rm -f "$export_sql" 2>/dev/null || true
+      error "Unable to install WordPress in staging directory."
+    fi
     sync_php_ai_client "$PRODUCTION_DIR" "$STAGING_DIR"
+  fi
+
+  if [ -d "$job_dir" ] && [ -n "${11:-}" ]; then
+    printf '%s' "${11}" > "${job_dir}/setup-done" 2>/dev/null || true
   fi
 
   STAGING_LOCK_KEEP=1
@@ -3911,7 +3977,19 @@ clone_staging_setup() {
 clone_staging_db() {
   log "INFO" "clone_staging_db" "[STEP] Start."
 
-  cd "$PRODUCTION_DIR" || error 'Unable to move to production directory.'
+  local job_dir="${PRODUCTION_DIR%/}/nfd-private/copy-clone"
+  local export_sql="${job_dir}/.export-sql"
+
+  clone_db_fail() {
+    local msg="$1"
+    set +e
+    rm -f "$export_sql" 2>/dev/null
+    cleanup_failed_new_content_dirs "$STAGING_DIR"
+    set -e
+    error "$msg"
+  }
+
+  cd "$PRODUCTION_DIR" || clone_db_fail 'Unable to move to production directory.'
 
   STAGING_PREFIX=$(read_staging_prefix)
   log "INFO" "clone_staging_db" "[STEP] Staging table prefix: ${DB_PREFIX} -> ${STAGING_PREFIX}"
@@ -3929,45 +4007,52 @@ clone_staging_db() {
     fi
   fi
 
-  if [ ! -f "$STAGING_DIR/.export-sql" ]; then
-    log "ERROR" "clone_staging_db" "SQL export file not found: $STAGING_DIR/.export-sql"
-    error "SQL export file not found."
+  if [ ! -f "$export_sql" ]; then
+    log "ERROR" "clone_staging_db" "SQL export file not found: $export_sql"
+    clone_db_fail "SQL export file not found."
   fi
 
   log "INFO" "clone_staging_db" "[STEP] Drop existing staging views and tables."
   drop_views_and_tables "$STAGING_DIR"
 
   log "INFO" "clone_staging_db" "[STEP] Rewrite prefixes and normalize constraints."
-  if ! rewrite_dump_prefixes "$STAGING_DIR/.export-sql" "$DB_PREFIX" "$STAGING_PREFIX" "staging_" 1 "$PRODUCTION_TABLES"; then
+  if ! rewrite_dump_prefixes "$export_sql" "$DB_PREFIX" "$STAGING_PREFIX" "staging_" 1 "$PRODUCTION_TABLES"; then
     log "ERROR" "clone_staging_db:rewrite_prefix" "Unable to update database prefix."
-    error "Unable to update database prefix."
+    clone_db_fail "Unable to update database prefix."
   fi
-  if ! normalize_fk_names "$STAGING_DIR/.export-sql" "clone:normalize_constraint" "staging_"; then
+  if ! normalize_fk_names "$export_sql" "clone:normalize_constraint" "staging_"; then
     log "ERROR" "clone_staging_db:normalize_constraint" "Unable to normalize constraint names."
-    error "Unable to normalize constraint names."
+    clone_db_fail "Unable to normalize constraint names."
   fi
 
-  cd "$STAGING_DIR" || error 'Unable to move to staging directory.'
+  cd "$STAGING_DIR" || clone_db_fail 'Unable to move to staging directory.'
   local import_charset
   import_charset=$(resolve_db_charset "$STAGING_DIR")
 
   log "INFO" "clone_staging_db" "[STEP] Import database schema."
-  run_or_fail "clone:db_import_schema" "Unable to import database schema." \
-    wp db import "$STAGING_DIR/.export-sql" --default-character-set="$import_charset" --skip-themes --skip-plugins --quiet
+  set +e
+  local IMPORT_OUT
+  IMPORT_OUT=$(wp db import "$export_sql" --default-character-set="$import_charset" --skip-themes --skip-plugins --quiet 2>&1)
+  local IMPORT_STATUS=$?
+  set -e
+  if [ $IMPORT_STATUS -ne 0 ] || echo "$IMPORT_OUT" | grep -qE "ERROR [0-9]+ \(.*\)"; then
+    [ -n "$IMPORT_OUT" ] && log "ERROR" "clone:db_import_schema" "Output: $IMPORT_OUT"
+    clone_db_fail "Unable to import database schema."
+  fi
 
   log "INFO" "clone_staging_db" "[STEP] Copy table data server-side."
   if ! copy_table_data_server_side "$PRODUCTION_DIR" "$DB_PREFIX" "$STAGING_PREFIX" "clone:copy_data" "$PRODUCTION_TABLES"; then
-    error "Unable to copy table data to staging."
+    clone_db_fail "Unable to copy table data to staging."
   fi
 
   log "INFO" "clone_staging_db" "[STEP] Copy triggers."
   if ! copy_triggers "$PRODUCTION_DIR" "$STAGING_DIR" "$PRODUCTION_TABLES" "$DB_PREFIX" "$STAGING_PREFIX" "staging_" "clone:copy_triggers"; then
-    error "Unable to copy triggers to staging."
+    clone_db_fail "Unable to copy triggers to staging."
   fi
 
   log "INFO" "clone_staging_db" "[STEP] Rename prefix-dependent keys in staging DB."
   if ! rename_prefixed_keys_to_staging "$STAGING_DIR" "clone:rename_prefixed_keys"; then
-    error "Unable to rename prefix-dependent keys in staging DB."
+    clone_db_fail "Unable to rename prefix-dependent keys in staging DB."
   fi
 
   if [ "0" != "$USER_ID" ] && [ -n "$SESSIONS" ]; then
@@ -3976,7 +4061,13 @@ clone_staging_db() {
     set -e
   fi
 
-  rm -f "$STAGING_DIR/.export-sql"
+  rm -f "$export_sql"
+
+  # Record deterministic completion marker so a poll after a gateway timeout advances straight to
+  # PHASE_FINALIZE instead of re-entering clone_staging_db after .export-sql was already deleted.
+  if [ -d "$job_dir" ] && [ -n "${11:-}" ]; then
+    printf '%s' "${11}" > "${job_dir}/db-done" 2>/dev/null || true
+  fi
 
   STAGING_LOCK_KEEP=1
 
@@ -3987,13 +4078,31 @@ clone_staging_db() {
 clone_staging_finalize() {
   log "INFO" "clone_staging_finalize" "[STEP] Start."
 
-  cd "$STAGING_DIR" || error 'Unable to move to staging directory.'
+  local job_dir="${PRODUCTION_DIR%/}/nfd-private/copy-clone"
+
+  clone_finalize_fail() {
+    local msg="$1"
+    set +e
+    rm -f "${job_dir}/.export-sql" 2>/dev/null
+    cleanup_failed_new_content_dirs "$STAGING_DIR"
+    set -e
+    error "$msg"
+  }
+
+  cd "$STAGING_DIR" || clone_finalize_fail 'Unable to move to staging directory.'
 
   STAGING_PREFIX=$(read_staging_prefix)
 
   log "INFO" "clone_staging_finalize" "[STEP] Set staging environment."
-  run_or_fail "clone:set_env_staging" "Unable to set environment." \
-    wp option update staging_environment staging --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet
+  set +e
+  local STEP_OUT
+  STEP_OUT=$(wp option update staging_environment staging --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet 2>&1)
+  local STEP_STATUS=$?
+  set -e
+  if [ $STEP_STATUS -ne 0 ]; then
+    [ -n "$STEP_OUT" ] && log "ERROR" "clone:set_env_staging" "Output: $STEP_OUT"
+    clone_finalize_fail "Unable to set environment."
+  fi
 
   set +e
   local ENV_OUT
@@ -4005,31 +4114,40 @@ clone_staging_finalize() {
 
   log "INFO" "clone_staging_finalize" "[STEP] Search replace URLs."
   if ! search_replace_paced "$STAGING_DIR" "$PRODUCTION_URL" "$STAGING_URL" "clone:search_replace" "$STAGING_PREFIX"; then
-    error "Unable to update URLs on staging."
+    clone_finalize_fail "Unable to update URLs on staging."
   fi
 
   log "INFO" "clone_staging_finalize" "[STEP] Import staging config."
   if ! copy_staging_config_option "$STAGING_DIR" "clone:import_config"; then
-    error "Unable to import global config on staging."
+    clone_finalize_fail "Unable to import global config on staging."
   fi
 
   log "INFO" "clone_staging_finalize" "[STEP] Coming soon ON & rewrite flush."
-  run_or_fail "clone:coming_soon" "Unable to turn on Coming Soon page in staging." \
-    wp option update nfd_coming_soon 'true' --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet
-  run_or_fail "clone:rewrite_flush" "Unable to flush rewrite rules." \
-    wp rewrite flush --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet
+  set +e
+  STEP_OUT=$(wp option update nfd_coming_soon 'true' --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet 2>&1)
+  STEP_STATUS=$?
+  set -e
+  if [ $STEP_STATUS -ne 0 ]; then
+    [ -n "$STEP_OUT" ] && log "ERROR" "clone:coming_soon" "Output: $STEP_OUT"
+    clone_finalize_fail "Unable to turn on Coming Soon page in staging."
+  fi
+
+  set +e
+  STEP_OUT=$(wp rewrite flush --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet 2>&1)
+  STEP_STATUS=$?
+  set -e
+  if [ $STEP_STATUS -ne 0 ]; then
+    [ -n "$STEP_OUT" ] && log "ERROR" "clone:rewrite_flush" "Output: $STEP_OUT"
+    clone_finalize_fail "Unable to flush rewrite rules."
+  fi
   rewrite_htaccess "$STAGING_DIR"
 
   log "INFO" "clone_staging_finalize" "[STEP] Promote new staging content directories."
-  finalize_new_content_dirs "$STAGING_DIR" || {
-    cleanup_failed_new_content_dirs "$STAGING_DIR"
-    error "Unable to finalize cloned content directories."
-  }
+  finalize_new_content_dirs "$STAGING_DIR" || clone_finalize_fail "Unable to finalize cloned content directories."
 
   # Write completion marker BEFORE releasing the mutex (and before discarding potentially huge
   # `-old` asides) so if the waiting PHP request times out during aside deletion, the next poll
   # recognizes the completed clone immediately.
-  local job_dir="${PRODUCTION_DIR%/}/nfd-private/copy-clone"
   if [ -d "$job_dir" ] && [ -n "${11:-}" ]; then
     printf '%s' "${11}" > "${job_dir}/finalized" 2>/dev/null || true
   fi
@@ -4046,6 +4164,9 @@ clone_staging_cleanup() {
   log "INFO" "clone_staging_cleanup" "[STEP] Start."
 
   set +e
+  if [ -n "$PRODUCTION_DIR" ]; then
+    rm -f "${PRODUCTION_DIR%/}/nfd-private/copy-clone/.export-sql"
+  fi
   if [ -n "$STAGING_DIR" ] && [ -d "$STAGING_DIR" ]; then
     cleanup_failed_new_content_dirs "$STAGING_DIR"
     rm -f "$STAGING_DIR/.export-sql"

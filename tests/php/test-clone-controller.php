@@ -117,6 +117,7 @@ namespace {
 	require $inc . 'Copy/CopyManifest.php';
 	require $inc . 'Copy/FileCopier.php';
 	require $inc . 'Copy/CopyEngine.php';
+	require $inc . 'Copy/AbstractSteppedCopyController.php';
 	require $inc . 'Copy/CloneStagingController.php';
 
 	use NewfoldLabs\WP\Module\Staging\Staging;
@@ -375,6 +376,63 @@ namespace {
 	eq( 'copy failure returns error', $res['status'], 'error' );
 	eq( 'copy failure calls clone_staging_cleanup', $verbs_called, array( 'clone_staging_cleanup' ) );
 	eq( 'compat channel withdrawn on failure', in_array( $token, $staging->withdrawn_tokens, true ), true );
+	rrmdir( $root );
+
+	// =========================================================================
+	echo "== db-done marker recovery and stale PHASE_DONE preservation on clone ==\n";
+	list( $root, $prod, $stg ) = make_fixture( 'db_marker' );
+	$staging                   = new Staging();
+	$staging->production_dir   = $prod;
+	$staging->staging_dir      = $stg;
+	$token                     = Staging::randomToken();
+	$job_dir                   = $prod . '/nfd-private/copy-clone';
+	mkdir( $job_dir, 0755, true ); // phpcs:ignore
+	file_put_contents( // phpcs:ignore
+		$job_dir . '/phase-state.json',
+		wp_json_encode(
+			array(
+				'phase'           => CloneStagingController::PHASE_DB,
+				'started_at'      => time(),
+				'progress'        => array( 'percent' => 100 ),
+				'message'         => '',
+				'lock_token'      => $token,
+				'setup_attempted' => true,
+				'db_attempted'    => true,
+			)
+		)
+	);
+	file_put_contents( $job_dir . '/db-done', $token ); // phpcs:ignore
+
+	$called     = 0;
+	$controller = new CloneStagingController(
+		$staging,
+		function () use ( &$called ) {
+			++$called;
+			return array( 'status' => 'error', 'message' => 'Should not re-run clone_staging_db' );
+		}
+	);
+	$res = $controller->advance( false );
+	eq( 'clone db-done marker advances straight to finalize', $res['phase'], CloneStagingController::PHASE_FINALIZE );
+	eq( 'clone db-done marker skips clone_staging_db', $called, 0 );
+	eq( 'clone db-done marker deleted after transition', file_exists( $job_dir . '/db-done' ), false );
+
+	// Stale PHASE_DONE must not be overwritten with PHASE_ERROR.
+	file_put_contents( // phpcs:ignore
+		$job_dir . '/phase-state.json',
+		wp_json_encode(
+			array(
+				'phase'      => CloneStagingController::PHASE_DONE,
+				'started_at' => time() - 7200,
+				'progress'   => array( 'percent' => 100 ),
+				'message'    => 'Website cloned successfully.',
+				'lock_token' => $token,
+			)
+		)
+	);
+	touch( $job_dir . '/phase-state.json', time() - CloneStagingController::STALE_AFTER_SECONDS - 60 ); // phpcs:ignore
+	$res = $controller->advance( false );
+	eq( 'stale clone PHASE_DONE stays success', $res['status'], 'success' );
+	eq( 'stale clone PHASE_DONE stays PHASE_DONE', $res['phase'], CloneStagingController::PHASE_DONE );
 	rrmdir( $root );
 
 	echo "\n-----------------------------------------\n";

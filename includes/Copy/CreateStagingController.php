@@ -1,42 +1,29 @@
 <?php
 /**
- * Orchestrates the stepped, chunked staging creation (production -> new staging) over many short requests.
+ * Orchestrates the stepped, chunked staging-create flow (production -> new staging) over many short requests.
  *
  * @package NewfoldLabs\WP\Module\Staging
  */
 
 namespace NewfoldLabs\WP\Module\Staging\Copy;
 
-use NewfoldLabs\WP\Module\Staging\Staging;
-use NewfoldLabs\WP\Module\Staging\StagingCommandLock;
-
 /**
- * Drives one staging create job through six phases -- setup -> copy -> db -> finalize -> done (or error)
- * -- doing at most one bounded unit of work per advance() call, so a poll loop (the REST advance route
- * or the WP-cron fallback) can build an arbitrarily large staging site without any single request
- * hitting shared-host timeouts or process limits.
+ * Drives one staging-create job through five phases -- setup -> copy -> db -> finalize -> done --
+ * doing at most one bounded unit of work per advance() call so a poll driver (the REST advance route
+ * or the WP-Cron fallback) can create a staging site for an arbitrarily large production wp-content
+ * without hitting PHP/gateway timeouts.
  *
- * The bash bookends run through Staging's existing command path (token handshake, env, escaping):
- *   - setup    -> `create_staging_setup`    (prefix, staging dir, schema-only dump, WP core, wp-config.php)
- *   - db       -> `create_staging_db`       (prefix rewrite, FK normalize, schema import, server-side copy, triggers)
- *   - finalize -> `create_staging_finalize` (staging env, search-replace, config import, coming soon, rewrite, .htaccess)
- *   - cleanup  -> `create_staging_cleanup`  (best-effort partial staging teardown on PHP-side failure)
+ * The bash bookends run through Staging::runCreateStagingVerb (token handshake, env, escaping, shared
+ * staging mutex token):
+ *   - setup    -> `create_staging_setup`    (staging_config, schema dump in nfd-private, WP core, wp-config)
+ *   - db       -> `create_staging_db`       (rewrite prefix, import schema, server-side table copy, triggers)
+ *   - finalize -> `create_staging_finalize` (staging env, search-replace, config, coming soon, rewrite, release lock)
+ *   - cleanup  -> `create_staging_cleanup`  (teardown on PHP copy failure, stale timeout, or abandoned restart)
  *
- * Between `setup` and `db`, CopyEngine copies `wp-content/{uploads,themes,plugins}` in short bursts.
- * While the job is in progress, Staging::stagingExists() reports false and StagingHealthCheck skips
- * repair so a half-built staging directory is never mistaken for a live staging site.
+ * Between setup and db, CopyEngine copies `production/wp-content/{uploads,themes,plugins}` directly
+ * into `staging/wp-content/{uploads,themes,plugins}` in short resumable bursts.
  */
-class CreateStagingController {
-
-	/**
-	 * Running the bash `create_staging_setup` bookend.
-	 */
-	const PHASE_SETUP = 'setup';
-
-	/**
-	 * Driving CopyEngine to copy production wp-content into staging in bursts.
-	 */
-	const PHASE_COPY = 'copy';
+class CreateStagingController extends AbstractSteppedCopyController {
 
 	/**
 	 * Running the bash `create_staging_db` bookend (schema import + server-side table copy).
@@ -44,121 +31,27 @@ class CreateStagingController {
 	const PHASE_DB = 'db';
 
 	/**
-	 * Running the bash `create_staging_finalize` bookend (URL search-replace, config, .htaccess).
+	 * {@inheritdoc}
 	 */
-	const PHASE_FINALIZE = 'finalize';
-
-	/**
-	 * Create finished successfully.
-	 */
-	const PHASE_DONE = 'done';
-
-	/**
-	 * Create failed; state records why.
-	 */
-	const PHASE_ERROR = 'error';
-
-	/**
-	 * Advance() calls without a successful advance for this many seconds mark a job abandoned so a
-	 * crashed/closed create stops blocking later staging operations forever.
-	 */
-	const STALE_AFTER_SECONDS = 3600;
-
-	/**
-	 * Staging instance used to resolve paths, run bash verbs, and query staging details.
-	 *
-	 * @var Staging
-	 */
-	private $staging;
-
-	/**
-	 * Callable that runs a bash verb and returns its array|WP_Error response.
-	 *
-	 * @var callable
-	 */
-	private $verb_runner;
-
-	/**
-	 * Lazily constructed copy engine.
-	 *
-	 * @var CopyEngine|null
-	 */
-	private $engine;
-
-	/**
-	 * Lazily constructed staging-lock accessor.
-	 *
-	 * @var StagingCommandLock|null
-	 */
-	private $lock;
-
-	/**
-	 * Construct a controller bound to a Staging instance.
-	 *
-	 * @param Staging       $staging     Staging instance.
-	 * @param callable|null $verb_runner Optional override for running a bash verb; defaults to
-	 *                                   Staging::runCreateStagingVerb (used by tests to inject).
-	 */
-	public function __construct( Staging $staging, $verb_runner = null ) {
-		$this->staging     = $staging;
-		$this->verb_runner = is_callable( $verb_runner )
-			? $verb_runner
-			: array( $staging, 'runCreateStagingVerb' );
+	protected function jobSubdir() {
+		return 'copy-create';
 	}
 
 	/**
-	 * Absolute job directory for the engine's manifest/cursor/lock and this controller's phase file.
-	 *
-	 * @return string
+	 * {@inheritdoc}
 	 */
-	private function jobDir() {
-		return trailingslashit( $this->staging->getProductionDir() ) . 'nfd-private/copy-create';
+	protected function defaultVerbMethod() {
+		return 'runCreateStagingVerb';
 	}
 
 	/**
-	 * Absolute path to the persisted phase-state file.
-	 *
-	 * @return string
-	 */
-	private function statePath() {
-		return $this->jobDir() . '/phase-state.json';
-	}
-
-	/**
-	 * Absolute path to the finalize completion marker written by create_staging_finalize.
-	 *
-	 * @return string
-	 */
-	private function finalizedMarkerPath() {
-		return $this->jobDir() . '/finalized';
-	}
-
-	/**
-	 * Absolute path to the controller's advisory lock file.
-	 *
-	 * @return string
-	 */
-	private function controllerLockPath() {
-		return $this->jobDir() . '/controller.lock';
-	}
-
-	/**
-	 * Resolve the CopyEngine config for a stepped staging create (production -> new staging).
-	 *
-	 * @param string $staging_dir Optional staging directory override from persisted phase state.
+	 * Resolve the CopyEngine config for a stepped staging create (direct copy into fresh staging dir).
 	 *
 	 * @return array
 	 */
-	public function engineConfig( $staging_dir = '' ) {
+	public function engineConfig() {
 		$production = untrailingslashit( $this->staging->getProductionDir() );
-		if ( '' === $staging_dir ) {
-			$staging_dir = $this->staging->getStagingDir();
-			if ( '' === $staging_dir ) {
-				$this->staging->getConfig( false );
-				$staging_dir = $this->staging->getStagingDir();
-			}
-		}
-		$staging = untrailingslashit( (string) $staging_dir );
+		$staging    = untrailingslashit( $this->resolveStagingDir() );
 
 		return array(
 			'source_root'    => $production . '/wp-content',
@@ -170,224 +63,176 @@ class CreateStagingController {
 	}
 
 	/**
-	 * Lazily build (and reuse) the copy engine.
-	 *
-	 * @param string $staging_dir Optional staging directory override.
-	 *
-	 * @return CopyEngine
+	 * {@inheritdoc}
 	 */
-	private function engine( $staging_dir = '' ) {
-		if ( null === $this->engine ) {
-			$this->engine = new CopyEngine( $this->engineConfig( $staging_dir ) );
-		}
-
-		return $this->engine;
+	protected function activePhases() {
+		return array( self::PHASE_SETUP, self::PHASE_COPY, self::PHASE_DB, self::PHASE_FINALIZE );
 	}
 
 	/**
-	 * Lazily build (and reuse) a handle on the site-wide staging command mutex.
-	 *
-	 * @return StagingCommandLock
+	 * {@inheritdoc}
 	 */
-	private function lock() {
-		if ( null === $this->lock ) {
-			$this->lock = new StagingCommandLock( $this->staging->getProductionDir() );
-		}
-
-		return $this->lock;
+	protected function copyLogStep() {
+		return 'create_staging_copy';
 	}
 
 	/**
-	 * Read this job's staging-lock token from state (string-checked to avoid notices on corrupt state).
+	 * {@inheritdoc}
+	 */
+	protected function nextPhaseAfterCopyLabel() {
+		return 'db';
+	}
+
+	/**
+	 * {@inheritdoc}
+	 */
+	protected function dirCreateErrorMessage() {
+		return __( 'Could not create the staging copy job directory.', 'wp-module-staging' );
+	}
+
+	/**
+	 * {@inheritdoc}
+	 */
+	protected function lockOpenErrorMessage() {
+		return __( 'Could not open the staging copy lock.', 'wp-module-staging' );
+	}
+
+	/**
+	 * {@inheritdoc}
+	 */
+	protected function staleTimeoutMessage() {
+		return __( 'Creating the staging site timed out. Start it again.', 'wp-module-staging' );
+	}
+
+	/**
+	 * {@inheritdoc}
+	 */
+	protected function lockLostMessage() {
+		return __( 'Staging creation lost its lock to another staging operation and was stopped. Start it again.', 'wp-module-staging' );
+	}
+
+	/**
+	 * Whether a stepped create job has an incomplete staging directory on disk that must not be
+	 * exposed as a live staging site (active job whether fresh or stale, or a failed job whose
+	 * cleanup did not complete).
+	 *
+	 * Returns false once finalize has written its completion marker so a finished site whose final
+	 * HTTP response timed out is never hidden.
+	 *
+	 * @return bool
+	 */
+	public function hasIncompleteStaging() {
+		if ( ! $this->jobExists() ) {
+			return false;
+		}
+
+		$state = $this->loadState( false );
+		if ( $this->isActivePhase( $state['phase'] ) ) {
+			if ( self::PHASE_FINALIZE === $state['phase'] && $this->finalizeAlreadyCompleted( $state ) ) {
+				return false;
+			}
+			return true;
+		}
+
+		return self::PHASE_ERROR === $state['phase'] && ! empty( $state['needs_cleanup'] );
+	}
+
+	/**
+	 * Return the completed staging-details envelope when status() sees PHASE_DONE.
 	 *
 	 * @param array $state Current state.
 	 *
-	 * @return string
+	 * @return array
 	 */
-	private function jobToken( array $state ) {
-		return isset( $state['lock_token'] ) && is_string( $state['lock_token'] ) ? $state['lock_token'] : '';
+	protected function statusDoneEnvelope( array $state ) {
+		return $this->successEnvelope( $state );
 	}
 
 	/**
-	 * Do at most one bounded unit of work (one bash verb OR one CopyEngine burst) and return progress.
+	 * Run create_staging_cleanup before discarding an active or uncleaned failed create job.
 	 *
-	 * Serialized under a non-blocking advisory flock so duplicate REST polls, WP-cron, or a second
-	 * browser tab can never run phase transitions concurrently.
+	 * @param array $old Previous persisted state.
 	 *
-	 * @param bool $restart When true, discard any prior job and start a fresh create.
-	 *
-	 * @return array { status: running|success|error, progress: array, phase: string, message?: string }
+	 * @return void
 	 */
-	public function advance( $restart = false ) {
-		$dir = $this->jobDir();
-		if ( ! is_dir( $dir ) && ! wp_mkdir_p( $dir ) ) {
-			return array(
-				'status'   => 'error',
-				'phase'    => self::PHASE_ERROR,
-				'progress' => array(),
-				'message'  => __( 'Could not create the staging copy job directory.', 'wp-module-staging' ),
-			);
-		}
+	protected function beforeResetLocked( array $old ) {
+		$old_token    = $this->jobToken( $old );
+		$should_clean = $this->isActivePhase( $old['phase'] ) || ! empty( $old['needs_cleanup'] );
 
-		$lock = fopen( $this->controllerLockPath(), 'cb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-		if ( false === $lock ) {
-			return array(
-				'status'   => 'error',
-				'phase'    => self::PHASE_ERROR,
-				'progress' => array(),
-				'message'  => __( 'Could not open the staging copy lock.', 'wp-module-staging' ),
-			);
-		}
-		if ( ! flock( $lock, LOCK_EX | LOCK_NB ) ) {
-			fclose( $lock ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-			return $this->status();
-		}
-
-		try {
-			if ( $restart ) {
-				// If a retry with restart=true arrives while an earlier verb of an active create is
-				// still running (e.g., first poll hit a gateway timeout while setup kept running),
-				// do not tear down the live job; report running so polling resumes cleanly.
-				if ( $this->jobExists() ) {
-					$existing = $this->loadState( false );
-					if ( $this->isActivePhase( $existing['phase'] ) && ! $this->isStale() ) {
-						$running = $this->ownStepStillRunning( $existing );
-						if ( null !== $running ) {
-							return $running;
-						}
-					}
-				}
-				$this->resetLocked();
-			} elseif ( $this->jobExists() && $this->isStale() ) {
-				$stale            = $this->loadState( false );
-				$stale['phase']   = self::PHASE_ERROR;
-				$stale['message'] = __( 'Creating the staging site timed out. Start it again.', 'wp-module-staging' );
-				$this->saveState( $stale );
-				return $this->envelope( 'error', $stale );
-			}
-
-			$state = $this->loadState( true );
-
-			switch ( $state['phase'] ) {
-				case self::PHASE_SETUP:
-					return $this->runSetup( $state );
-				case self::PHASE_COPY:
-					return $this->runCopyBurst( $state );
-				case self::PHASE_DB:
-					return $this->runDb( $state );
-				case self::PHASE_FINALIZE:
-					return $this->runFinalize( $state );
-				case self::PHASE_ERROR:
-					return $this->envelope( 'error', $state );
-				case self::PHASE_DONE:
-				default:
-					return $this->successEnvelope( $state );
-			}
-		} finally {
-			flock( $lock, LOCK_UN );
-			fclose( $lock ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		if ( $should_clean && '' !== $old_token && ! empty( $old['setup_attempted'] ) ) {
+			$this->callVerb( 'create_staging_cleanup', $old );
 		}
 	}
 
 	/**
-	 * Report current phase/progress without advancing.
+	 * Expire a stale active create job (running cleanup) unless finalize already completed.
+	 *
+	 * @param array $stale Persisted state of the stale active job.
 	 *
 	 * @return array
 	 */
-	public function status() {
-		if ( ! $this->jobExists() ) {
-			return array(
-				'status'   => 'idle',
-				'phase'    => 'idle',
-				'progress' => array(),
-			);
+	protected function handleStaleActiveJob( array $stale ) {
+		if ( self::PHASE_FINALIZE === $stale['phase'] && $this->finalizeAlreadyCompleted( $stale ) ) {
+			return $this->finishLocked( $stale );
 		}
 
-		$state = $this->loadState( false );
-		if ( self::PHASE_DONE === $state['phase'] ) {
-			return $this->successEnvelope( $state );
-		}
-
-		return $this->envelope( $this->phaseStatus( $state['phase'] ), $state );
-	}
-
-	/**
-	 * Whether a stepped create job exists and has not yet reached a terminal phase or gone stale.
-	 *
-	 * @return bool
-	 */
-	public function isInProgress() {
-		if ( ! $this->jobExists() ) {
-			return false;
-		}
-
-		$state = $this->loadState( false );
-		if ( ! $this->isActivePhase( $state['phase'] ) ) {
-			return false;
-		}
-
-		return ! $this->isStale();
-	}
-
-	/**
-	 * Whether a phase name represents an active (non-terminal) create phase.
-	 *
-	 * @param string $phase Phase name.
-	 *
-	 * @return bool
-	 */
-	private function isActivePhase( $phase ) {
-		return in_array(
-			$phase,
-			array( self::PHASE_SETUP, self::PHASE_COPY, self::PHASE_DB, self::PHASE_FINALIZE ),
-			true
+		return $this->fail(
+			$stale,
+			$this->staleTimeoutMessage(),
+			! empty( $stale['setup_attempted'] )
 		);
 	}
 
 	/**
-	 * Whether the persisted phase-state file has not been touched within the stale window.
+	 * Dispatch one bounded unit of work for the current create phase.
 	 *
-	 * @return bool
+	 * @param array $state Current state.
+	 *
+	 * @return array
 	 */
-	private function isStale() {
-		if ( ! is_file( $this->statePath() ) ) {
-			return false;
+	protected function stepPhase( array $state ) {
+		switch ( $state['phase'] ) {
+			case self::PHASE_SETUP:
+				return $this->runSetup( $state );
+			case self::PHASE_COPY:
+				return $this->runCopyBurst( $state );
+			case self::PHASE_DB:
+				return $this->runDb( $state );
+			case self::PHASE_FINALIZE:
+				return $this->runFinalize( $state );
+			case self::PHASE_ERROR:
+				return $this->envelope( 'error', $state );
+			case self::PHASE_DONE:
+			default:
+				return $this->successEnvelope( $state );
 		}
-		$mtime = filemtime( $this->statePath() );
-		return false !== $mtime && $mtime < ( time() - self::STALE_AFTER_SECONDS );
 	}
 
 	/**
-	 * Discard any prior job so a fresh create starts clean. Call only under controller.lock.
+	 * Resolve the target staging directory from persisted phase state or refreshed staging_config.
 	 *
-	 * If the previous job was abandoned in an active phase, run create_staging_cleanup first so
-	 * partial directories/tables from the abandoned attempt are not orphaned on disk. Never cleans
-	 * up a PHASE_DONE job (which represents a real completed staging site).
-	 *
-	 * @return void
+	 * @return string
 	 */
-	private function resetLocked() {
-		if ( is_file( $this->statePath() ) ) {
-			$old       = $this->loadState( false );
-			$old_token = $this->jobToken( $old );
-
-			if ( $this->isActivePhase( $old['phase'] ) && '' !== $old_token && ! empty( $old['setup_attempted'] ) ) {
-				$this->callVerb( 'create_staging_cleanup', $old );
+	private function resolveStagingDir() {
+		if ( $this->jobExists() ) {
+			$state = $this->loadState( false );
+			if ( ! empty( $state['staging_dir'] ) && is_string( $state['staging_dir'] ) ) {
+				return $state['staging_dir'];
 			}
-
-			$this->lock()->releaseIfOurs( $old_token );
-			$this->staging->withdrawCompatLockPublication( $old_token );
 		}
 
-		$this->engine()->cleanup();
-		$this->engine = null;
+		return (string) $this->staging->getStagingDir();
+	}
 
-		if ( is_file( $this->finalizedMarkerPath() ) ) {
-			wp_delete_file( $this->finalizedMarkerPath() );
-		}
-		if ( is_file( $this->statePath() ) ) {
-			wp_delete_file( $this->statePath() );
-		}
+	/**
+	 * Whether a staging directory currently exists on disk for cleanup decisions.
+	 *
+	 * @return bool
+	 */
+	private function hasStagingDirOnDisk() {
+		$this->staging->getConfig( false );
+		$staging_dir = $this->resolveStagingDir();
+		return '' !== $staging_dir && is_dir( $staging_dir );
 	}
 
 	/**
@@ -398,8 +243,16 @@ class CreateStagingController {
 	 * @return array
 	 */
 	private function runSetup( array $state ) {
-		// Run pre-flight checks only before setup has been attempted for this job.
-		if ( empty( $state['setup_attempted'] ) ) {
+		if ( ! empty( $state['setup_attempted'] ) ) {
+			if ( $this->stepMarkerMatches( $state, self::MARKER_SETUP ) ) {
+				return $this->completeSetup( $state );
+			}
+
+			$running = $this->ownStepStillRunning( $state );
+			if ( null !== $running ) {
+				return $running;
+			}
+		} else {
 			if ( ! $this->staging->isProduction() ) {
 				return $this->fail(
 					$state,
@@ -407,8 +260,8 @@ class CreateStagingController {
 				);
 			}
 
-			// Check for a real existing staging site (bypassing our own in-progress gate, since this
-			// state file was just seeded for a brand-new job).
+			// Check for a real existing staging site (bypassing our own incomplete-create gate, since
+			// this state file was just seeded for a brand-new job).
 			$existing_dir = $this->staging->getStagingDir();
 			if ( ! empty( $existing_dir ) && file_exists( $existing_dir ) ) {
 				return $this->fail(
@@ -431,6 +284,10 @@ class CreateStagingController {
 
 		$response = $this->callVerb( 'create_staging_setup', $state );
 		if ( $this->verbFailed( $response ) ) {
+			if ( $this->stepMarkerMatches( $state, self::MARKER_SETUP ) ) {
+				return $this->completeSetup( $state );
+			}
+
 			$running = $this->ownStepStillRunning( $state );
 			if ( null !== $running ) {
 				return $running;
@@ -438,9 +295,23 @@ class CreateStagingController {
 
 			return $this->fail(
 				$state,
-				$this->verbMessage( $response, __( 'Staging setup failed.', 'wp-module-staging' ) )
+				$this->verbMessage( $response, __( 'Staging setup failed.', 'wp-module-staging' ) ),
+				$this->hasStagingDirOnDisk()
 			);
 		}
+
+		return $this->completeSetup( $state );
+	}
+
+	/**
+	 * Finalize the setup transition into PHASE_COPY after reloading staging_config.
+	 *
+	 * @param array $state Current state.
+	 *
+	 * @return array
+	 */
+	private function completeSetup( array $state ) {
+		$this->deleteMarker( self::MARKER_SETUP );
 
 		// Reload staging_config written by runCommand('create_staging_setup') so CopyEngine targets
 		// the newly created staging directory.
@@ -474,14 +345,13 @@ class CreateStagingController {
 			return $failure;
 		}
 
-		$staging_dir       = isset( $state['staging_dir'] ) && is_string( $state['staging_dir'] ) ? $state['staging_dir'] : '';
-		$result            = $this->engine( $staging_dir )->advance();
+		$result            = $this->engine()->advance();
 		$state['progress'] = isset( $result['progress'] ) ? $result['progress'] : array();
 
 		if ( 'error' === $result['status'] ) {
 			return $this->fail(
 				$state,
-				isset( $result['message'] ) ? $result['message'] : __( 'Copying staging content files failed.', 'wp-module-staging' ),
+				isset( $result['message'] ) ? $result['message'] : __( 'Copying content files to staging failed.', 'wp-module-staging' ),
 				true
 			);
 		}
@@ -505,13 +375,31 @@ class CreateStagingController {
 	 * @return array
 	 */
 	private function runDb( array $state ) {
+		if ( ! empty( $state['db_attempted'] ) && $this->stepMarkerMatches( $state, self::MARKER_DB ) ) {
+			return $this->completeDb( $state );
+		}
+
+		$running = $this->ownStepStillRunning( $state );
+		if ( null !== $running ) {
+			return $running;
+		}
+
 		// Read-only lock check: never overwrite the pid of a possibly still-running bash verb.
 		if ( ! $this->holdsLockOrFail( $state, $failure, false ) ) {
 			return $failure;
 		}
 
+		if ( empty( $state['db_attempted'] ) ) {
+			$state['db_attempted'] = true;
+			$this->saveState( $state );
+		}
+
 		$response = $this->callVerb( 'create_staging_db', $state );
 		if ( $this->verbFailed( $response ) ) {
+			if ( $this->stepMarkerMatches( $state, self::MARKER_DB ) ) {
+				return $this->completeDb( $state );
+			}
+
 			$running = $this->ownStepStillRunning( $state );
 			if ( null !== $running ) {
 				return $running;
@@ -519,10 +407,23 @@ class CreateStagingController {
 
 			return $this->fail(
 				$state,
-				$this->verbMessage( $response, __( 'Copying the staging database failed.', 'wp-module-staging' ) )
+				$this->verbMessage( $response, __( 'Copying the staging database failed.', 'wp-module-staging' ) ),
+				$this->hasStagingDirOnDisk()
 			);
 		}
 
+		return $this->completeDb( $state );
+	}
+
+	/**
+	 * Advance state from PHASE_DB to PHASE_FINALIZE after clearing the db-done marker.
+	 *
+	 * @param array $state Current state.
+	 *
+	 * @return array
+	 */
+	private function completeDb( array $state ) {
+		$this->deleteMarker( self::MARKER_DB );
 		$state['phase'] = self::PHASE_FINALIZE;
 		$this->saveState( $state );
 
@@ -539,6 +440,11 @@ class CreateStagingController {
 	private function runFinalize( array $state ) {
 		if ( $this->finalizeAlreadyCompleted( $state ) ) {
 			return $this->finishLocked( $state );
+		}
+
+		$running = $this->ownStepStillRunning( $state );
+		if ( null !== $running ) {
+			return $running;
 		}
 
 		// Read-only lock check: never overwrite the pid of a possibly still-running bash verb.
@@ -564,7 +470,8 @@ class CreateStagingController {
 
 			return $this->fail(
 				$state,
-				$this->verbMessage( $response, __( 'Finalizing the staging site failed.', 'wp-module-staging' ) )
+				$this->verbMessage( $response, __( 'Finalizing the staging site failed.', 'wp-module-staging' ) ),
+				$this->hasStagingDirOnDisk()
 			);
 		}
 
@@ -588,27 +495,9 @@ class CreateStagingController {
 			return true;
 		}
 
-		$failure = $this->fail(
-			$state,
-			__( 'Staging creation lost its lock to another staging operation and was stopped. Start it again.', 'wp-module-staging' )
-		);
+		$failure = $this->fail( $state, $this->lockLostMessage() );
 
 		return false;
-	}
-
-	/**
-	 * Return a running envelope when a verb refusal is due to our own previous bash step still running.
-	 *
-	 * @param array $state Current state.
-	 *
-	 * @return array|null
-	 */
-	private function ownStepStillRunning( array $state ) {
-		if ( ! $this->lock()->heldByOwnLiveProcess( $this->jobToken( $state ) ) ) {
-			return null;
-		}
-
-		return $this->envelope( 'running', $state );
 	}
 
 	/**
@@ -623,15 +512,7 @@ class CreateStagingController {
 			return false;
 		}
 
-		$marker = $this->finalizedMarkerPath();
-		if ( ! is_file( $marker ) ) {
-			return false;
-		}
-
-		$recorded = trim( (string) file_get_contents( $marker ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-		$token    = $this->jobToken( $state );
-
-		return '' !== $token && hash_equals( $token, $recorded );
+		return $this->stepMarkerMatches( $state, self::MARKER_FINALIZED );
 	}
 
 	/**
@@ -644,15 +525,13 @@ class CreateStagingController {
 	private function finishLocked( array $state ) {
 		$this->engine()->cleanup();
 		$this->engine = null;
+		$this->deleteAllStepMarkers();
 
-		if ( is_file( $this->finalizedMarkerPath() ) ) {
-			wp_delete_file( $this->finalizedMarkerPath() );
-		}
+		$this->releaseLockOnFinish( $this->jobToken( $state ) );
 
-		$this->lock()->releaseIfOurs( $this->jobToken( $state ) );
-
-		$state['phase']   = self::PHASE_DONE;
-		$state['message'] = __( 'Staging website created successfully.', 'wp-module-staging' );
+		$state['phase']         = self::PHASE_DONE;
+		$state['needs_cleanup'] = false;
+		$state['message']       = __( 'Staging website created successfully.', 'wp-module-staging' );
 		$this->saveState( $state );
 
 		return $this->successEnvelope( $state );
@@ -663,29 +542,30 @@ class CreateStagingController {
 	 *
 	 * @param array  $state         Current state.
 	 * @param string $message       Human-readable failure message.
-	 * @param bool   $needs_cleanup Whether to run `create_staging_cleanup` (for PHP-side failures).
+	 * @param bool   $needs_cleanup Whether to run `create_staging_cleanup`.
 	 *
 	 * @return array
 	 */
 	private function fail( array $state, $message, $needs_cleanup = false ) {
-		$token = $this->jobToken( $state );
-
+		$token        = $this->jobToken( $state );
 		$failed_phase = isset( $state['phase'] ) ? (string) $state['phase'] : 'unknown';
 		$progress     = isset( $state['progress'] ) && is_array( $state['progress'] ) ? $state['progress'] : array();
 
+		$cleanup_pending = false;
 		if ( $needs_cleanup && '' !== $token ) {
-			$this->callVerb( 'create_staging_cleanup', $state );
+			$cleanup_response = $this->callVerb( 'create_staging_cleanup', $state );
+			if ( $this->verbFailed( $cleanup_response ) ) {
+				$cleanup_pending = true;
+			}
 		}
 
 		$this->engine()->cleanup();
 		$this->engine = null;
+		$this->deleteAllStepMarkers();
 
-		if ( is_file( $this->finalizedMarkerPath() ) ) {
-			wp_delete_file( $this->finalizedMarkerPath() );
-		}
-
-		$state['phase']   = self::PHASE_ERROR;
-		$state['message'] = $message;
+		$state['phase']         = self::PHASE_ERROR;
+		$state['message']       = $message;
+		$state['needs_cleanup'] = $cleanup_pending;
 		$this->saveState( $state );
 
 		$this->lock()->releaseIfOurs( $token );
@@ -693,7 +573,7 @@ class CreateStagingController {
 
 		$this->log(
 			'ERROR',
-			'create_staging_copy',
+			$this->copyLogStep(),
 			sprintf(
 				'Failed during phase=%s (%d/%d files, %d%%): %s',
 				$failed_phase,
@@ -705,78 +585,6 @@ class CreateStagingController {
 		);
 
 		return $this->envelope( 'error', $state, $message );
-	}
-
-	/**
-	 * Invoke a bash verb through the configured runner, handing it this job's lock token.
-	 *
-	 * @param string $verb  Verb name.
-	 * @param array  $state Current state.
-	 *
-	 * @return array|\WP_Error
-	 */
-	private function callVerb( $verb, array $state ) {
-		return call_user_func( $this->verb_runner, $verb, $this->jobToken( $state ) );
-	}
-
-	/**
-	 * Whether a verb response indicates failure.
-	 *
-	 * @param mixed $response Verb response.
-	 *
-	 * @return bool
-	 */
-	private function verbFailed( $response ) {
-		if ( is_wp_error( $response ) ) {
-			return true;
-		}
-
-		return is_array( $response ) && isset( $response['status'] ) && 'error' === $response['status'];
-	}
-
-	/**
-	 * Extract a human message from a failed verb response.
-	 *
-	 * @param mixed  $response Verb response.
-	 * @param string $fallback Fallback message.
-	 *
-	 * @return string
-	 */
-	private function verbMessage( $response, $fallback ) {
-		if ( is_wp_error( $response ) ) {
-			return $response->get_error_message();
-		}
-
-		if ( is_array( $response ) && ! empty( $response['message'] ) ) {
-			return (string) $response['message'];
-		}
-
-		return $fallback;
-	}
-
-	/**
-	 * Build the standard return envelope from current state.
-	 *
-	 * @param string $status  running|success|error|idle.
-	 * @param array  $state   Current state.
-	 * @param string $message Optional message override.
-	 *
-	 * @return array
-	 */
-	private function envelope( $status, array $state, $message = '' ) {
-		$out = array(
-			'status'   => $status,
-			'phase'    => $state['phase'],
-			'progress' => isset( $state['progress'] ) ? $state['progress'] : array(),
-		);
-
-		if ( '' !== $message ) {
-			$out['message'] = $message;
-		} elseif ( ! empty( $state['message'] ) ) {
-			$out['message'] = $state['message'];
-		}
-
-		return $out;
 	}
 
 	/**
@@ -808,175 +616,5 @@ class CreateStagingController {
 				'createInProgress'       => false,
 			)
 		);
-	}
-
-	/**
-	 * Map a phase to its outward status.
-	 *
-	 * @param string $phase Phase name.
-	 *
-	 * @return string
-	 */
-	private function phaseStatus( $phase ) {
-		switch ( $phase ) {
-			case self::PHASE_DONE:
-				return 'success';
-			case self::PHASE_ERROR:
-				return 'error';
-			default:
-				return 'running';
-		}
-	}
-
-	/**
-	 * Whether a persisted job-state file exists.
-	 *
-	 * @return bool
-	 */
-	private function jobExists() {
-		return is_file( $this->statePath() );
-	}
-
-	/**
-	 * Load the phase state, optionally seeding and persisting a fresh setup-phase state.
-	 *
-	 * @param bool $create_if_missing When true, seed and persist a fresh setup-phase state.
-	 *
-	 * @return array
-	 */
-	private function loadState( $create_if_missing ) {
-		$path = $this->statePath();
-		if ( is_file( $path ) ) {
-			$raw     = file_get_contents( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-			$decoded = $raw ? json_decode( $raw, true ) : null;
-			if ( is_array( $decoded ) ) {
-				return array_merge( $this->defaultState(), $decoded );
-			}
-		}
-
-		$state = $this->defaultState();
-		if ( $create_if_missing ) {
-			$this->saveState( $state );
-		}
-
-		return $state;
-	}
-
-	/**
-	 * Initial phase state for a fresh stepped create job.
-	 *
-	 * @return array
-	 */
-	private function defaultState() {
-		return array(
-			'phase'      => self::PHASE_SETUP,
-			'started_at' => time(),
-			'progress'   => array(),
-			'message'    => '',
-			'lock_token' => Staging::randomToken(),
-		);
-	}
-
-	/**
-	 * Persist the phase state atomically (temp file + rename).
-	 *
-	 * @param array $state State to persist.
-	 *
-	 * @return void
-	 */
-	private function saveState( array $state ) {
-		$dir = $this->jobDir();
-		if ( ! is_dir( $dir ) && ! wp_mkdir_p( $dir ) ) {
-			return;
-		}
-
-		$json = wp_json_encode( $state );
-		if ( false === $json ) {
-			return;
-		}
-
-		$tmp = $this->statePath() . '.tmp-' . getmypid();
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-		if ( false === file_put_contents( $tmp, $json, LOCK_EX ) ) {
-			return;
-		}
-		if ( ! rename( $tmp, $this->statePath() ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
-			wp_delete_file( $tmp );
-		}
-	}
-
-	/**
-	 * Log enumeration completion, 10% copy milestones, and copy completion to nfd-staging.log.
-	 *
-	 * @param array $state  Controller state (updated with milestone markers).
-	 * @param array $result Latest CopyEngine advance() result.
-	 *
-	 * @return void
-	 */
-	private function logCopyProgress( array &$state, array $result ) {
-		$progress    = isset( $result['progress'] ) && is_array( $result['progress'] ) ? $result['progress'] : array();
-		$copy_phase  = isset( $progress['phase'] ) ? (string) $progress['phase'] : '';
-		$files_done  = isset( $progress['files_done'] ) ? (int) $progress['files_done'] : 0;
-		$files_total = isset( $progress['files_total'] ) ? (int) $progress['files_total'] : 0;
-		$bytes_done  = isset( $progress['bytes_done'] ) ? (int) $progress['bytes_done'] : 0;
-		$bytes_total = isset( $progress['bytes_total'] ) ? (int) $progress['bytes_total'] : 0;
-		$percent     = isset( $progress['percent'] ) ? (int) $progress['percent'] : 0;
-
-		if ( empty( $state['log_enum_done'] ) && in_array( $copy_phase, array( CopyCheckpoint::PHASE_COPY, CopyCheckpoint::PHASE_DONE ), true ) ) {
-			$state['log_enum_done'] = true;
-			$this->log(
-				'INFO',
-				'create_staging_copy',
-				sprintf( 'Enumerated %d files (%d bytes); copying content.', $files_total, $bytes_total )
-			);
-		}
-
-		$bucket      = (int) ( floor( $percent / 10 ) * 10 );
-		$last_bucket = isset( $state['log_last_percent'] ) ? (int) $state['log_last_percent'] : 0;
-		if ( CopyCheckpoint::PHASE_COPY === $copy_phase && $bucket > $last_bucket ) {
-			$state['log_last_percent'] = $bucket;
-			$this->log(
-				'INFO',
-				'create_staging_copy',
-				sprintf( 'Progress: %d%% (%d/%d files, %d/%d bytes).', $percent, $files_done, $files_total, $bytes_done, $bytes_total )
-			);
-		}
-
-		if ( 'success' === $result['status'] ) {
-			$this->log(
-				'INFO',
-				'create_staging_copy',
-				sprintf( 'Copy complete (%d/%d files, %d bytes); moving to db.', $files_done, $files_total, $bytes_done )
-			);
-		}
-	}
-
-	/**
-	 * Append a best-effort log entry to nfd-private/nfd-staging.log using the lib/.staging format.
-	 *
-	 * @param string $level   Log level (INFO, ERROR, etc.).
-	 * @param string $step    Step tag.
-	 * @param string $message Log message.
-	 *
-	 * @return void
-	 */
-	private function log( $level, $step, $message ) {
-		$prod_dir = rtrim( (string) $this->staging->getProductionDir(), '/' );
-		if ( '' === $prod_dir ) {
-			return;
-		}
-		$log_dir  = $prod_dir . '/nfd-private';
-		$log_file = $log_dir . '/nfd-staging.log';
-		if ( ! is_dir( $log_dir ) && ! wp_mkdir_p( $log_dir ) ) {
-			return;
-		}
-		$htaccess = $log_dir . '/.htaccess';
-		if ( ! file_exists( $htaccess ) ) {
-			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-			@file_put_contents( $htaccess, "Order allow,deny\nDeny from all\n" );
-		}
-		$line = sprintf( "%s [%s] [%s] %s\n", gmdate( 'Y-m-d H:i:s' ), $level, $step, $message );
-		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-		@file_put_contents( $log_file, $line, FILE_APPEND | LOCK_EX );
 	}
 }

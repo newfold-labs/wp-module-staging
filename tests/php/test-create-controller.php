@@ -145,6 +145,7 @@ namespace {
 	require $inc . 'Copy/CopyManifest.php';
 	require $inc . 'Copy/FileCopier.php';
 	require $inc . 'Copy/CopyEngine.php';
+	require $inc . 'Copy/AbstractSteppedCopyController.php';
 	require $inc . 'Copy/CreateStagingController.php';
 
 	use NewfoldLabs\WP\Module\Staging\Staging;
@@ -529,9 +530,178 @@ namespace {
 		}
 	);
 	eq( 'stale job is not inProgress', $controller->isInProgress(), false );
+	eq( 'stale uncleaned create still reports hasIncompleteStaging', $controller->hasIncompleteStaging(), true );
 	$res = $controller->advance( true );
 	eq( 'restart after stale job runs cleanup then setup', $verbs_called, array( 'create_staging_cleanup', 'create_staging_setup' ) );
 	eq( 'restart after stale job enters copy phase', $res['phase'], CreateStagingController::PHASE_COPY );
+	rrmdir( $root );
+
+	// =========================================================================
+	echo "== stale PHASE_DONE job is never overwritten as PHASE_ERROR ==\n";
+	list( $root, $prod ) = make_fixture( 'stale_done' );
+	$staging_dir         = $prod . '/staging/4242';
+	mkdir( $staging_dir . '/wp-content', 0755, true ); // phpcs:ignore
+	$staging                 = new Staging();
+	$staging->production_dir = $prod;
+	$staging->staging_dir    = $staging_dir;
+	$job_dir                 = $prod . '/nfd-private/copy-create';
+	mkdir( $job_dir, 0755, true ); // phpcs:ignore
+	file_put_contents( // phpcs:ignore
+		$job_dir . '/phase-state.json',
+		wp_json_encode(
+			array(
+				'phase'      => CreateStagingController::PHASE_DONE,
+				'started_at' => time() - 7200,
+				'progress'   => array( 'percent' => 100 ),
+				'message'    => 'Staging website created successfully.',
+				'lock_token' => Staging::randomToken(),
+			)
+		)
+	);
+	touch( $job_dir . '/phase-state.json', time() - CreateStagingController::STALE_AFTER_SECONDS - 60 ); // phpcs:ignore
+
+	$controller = new CreateStagingController(
+		$staging,
+		function () {
+			return array( 'status' => 'error', 'message' => 'Should not run' );
+		}
+	);
+	$res = $controller->advance( false );
+	eq( 'stale PHASE_DONE stays success', $res['status'], 'success' );
+	eq( 'stale PHASE_DONE stays PHASE_DONE', $res['phase'], CreateStagingController::PHASE_DONE );
+	eq( 'completed create does not report hasIncompleteStaging', $controller->hasIncompleteStaging(), false );
+	rrmdir( $root );
+
+	// =========================================================================
+	echo "== stale non-restart advance runs cleanup and tracks needs_cleanup if cleanup fails ==\n";
+	list( $root, $prod ) = make_fixture( 'stale_poll' );
+	$staging_dir         = $prod . '/staging/4242';
+	mkdir( $staging_dir . '/wp-content', 0755, true ); // phpcs:ignore
+	$staging                 = new Staging();
+	$staging->production_dir = $prod;
+	$staging->staging_dir    = $staging_dir;
+	$token                   = Staging::randomToken();
+	$job_dir                 = $prod . '/nfd-private/copy-create';
+	mkdir( $job_dir, 0755, true ); // phpcs:ignore
+	file_put_contents( // phpcs:ignore
+		$job_dir . '/phase-state.json',
+		wp_json_encode(
+			array(
+				'phase'           => CreateStagingController::PHASE_COPY,
+				'started_at'      => time() - 7200,
+				'progress'        => array(),
+				'message'         => '',
+				'lock_token'      => $token,
+				'staging_dir'     => $staging_dir,
+				'setup_attempted' => true,
+			)
+		)
+	);
+	touch( $job_dir . '/phase-state.json', time() - CreateStagingController::STALE_AFTER_SECONDS - 60 ); // phpcs:ignore
+
+	$verbs_called = array();
+	$fail_cleanup = true;
+	$controller   = new CreateStagingController(
+		$staging,
+		function ( $verb, $t ) use ( &$verbs_called, &$fail_cleanup, $staging, $prod, $staging_dir ) {
+			$verbs_called[] = $verb;
+			if ( 'create_staging_cleanup' === $verb ) {
+				if ( $fail_cleanup ) {
+					return array( 'status' => 'error', 'message' => 'Temp cleanup failure' );
+				}
+				rrmdir( $staging_dir );
+				$staging->staging_dir = '';
+				return array( 'status' => 'success', 'message' => 'Cleaned' );
+			}
+			if ( 'create_staging_setup' === $verb ) {
+				mkdir( $staging_dir . '/wp-content', 0755, true ); // phpcs:ignore
+				$staging->staging_dir = $staging_dir;
+				write_bash_lock( $prod, $t );
+				return array( 'status' => 'success', 'message' => 'OK' );
+			}
+			return array( 'status' => 'success' );
+		}
+	);
+	$res = $controller->advance( false );
+	eq( 'stale poll transitions to error', $res['status'], 'error' );
+	eq( 'stale poll attempts cleanup', $verbs_called, array( 'create_staging_cleanup' ) );
+	eq( 'failed cleanup keeps hasIncompleteStaging true', $controller->hasIncompleteStaging(), true );
+
+	$fail_cleanup = false;
+	$verbs_called = array();
+	$res2         = $controller->advance( true );
+	eq( 'subsequent restart retries cleanup before setup', $verbs_called, array( 'create_staging_cleanup', 'create_staging_setup' ) );
+	eq( 'subsequent restart enters copy phase', $res2['phase'], CreateStagingController::PHASE_COPY );
+	rrmdir( $root );
+
+	// =========================================================================
+	echo "== PHASE_SETUP and PHASE_DB timeout recovery via completion markers and live-verb pre-check ==\n";
+	list( $root, $prod ) = make_fixture( 'markers' );
+	$staging_dir         = $prod . '/staging/4242';
+	mkdir( $staging_dir . '/wp-content', 0755, true ); // phpcs:ignore
+	$staging                 = new Staging();
+	$staging->production_dir = $prod;
+	$staging->staging_dir    = $staging_dir;
+	$token                   = Staging::randomToken();
+	$job_dir                 = $prod . '/nfd-private/copy-create';
+	mkdir( $job_dir, 0755, true ); // phpcs:ignore
+
+	// Case A: live own verb in PHASE_SETUP on restart=false does NOT invoke create_staging_setup.
+	file_put_contents( // phpcs:ignore
+		$job_dir . '/phase-state.json',
+		wp_json_encode(
+			array(
+				'phase'           => CreateStagingController::PHASE_SETUP,
+				'started_at'      => time(),
+				'progress'        => array(),
+				'message'         => '',
+				'lock_token'      => $token,
+				'setup_attempted' => true,
+			)
+		)
+	);
+	write_bash_lock( $prod, $token, getmypid() );
+	$called     = 0;
+	$controller = new CreateStagingController(
+		$staging,
+		function () use ( &$called ) {
+			++$called;
+			return array( 'status' => 'error', 'message' => 'Should not run' );
+		}
+	);
+	$res = $controller->advance( false );
+	eq( 'PHASE_SETUP poll while own verb live reports running', $res['status'], 'running' );
+	eq( 'PHASE_SETUP poll while own verb live skips callVerb', $called, 0 );
+
+	// Case B: setup-done marker advances PHASE_SETUP straight to PHASE_COPY without re-running setup.
+	write_bash_lock( $prod, $token );
+	file_put_contents( $job_dir . '/setup-done', $token ); // phpcs:ignore
+	$res = $controller->advance( false );
+	eq( 'setup-done marker advances straight to copy', $res['phase'], CreateStagingController::PHASE_COPY );
+	eq( 'setup-done marker does not re-run setup verb', $called, 0 );
+	eq( 'setup-done marker deleted after transition', file_exists( $job_dir . '/setup-done' ), false );
+
+	// Case C: db-done marker advances PHASE_DB straight to PHASE_FINALIZE without re-running db.
+	file_put_contents( // phpcs:ignore
+		$job_dir . '/phase-state.json',
+		wp_json_encode(
+			array(
+				'phase'           => CreateStagingController::PHASE_DB,
+				'started_at'      => time(),
+				'progress'        => array( 'percent' => 100 ),
+				'message'         => '',
+				'lock_token'      => $token,
+				'staging_dir'     => $staging_dir,
+				'setup_attempted' => true,
+				'db_attempted'    => true,
+			)
+		)
+	);
+	file_put_contents( $job_dir . '/db-done', $token ); // phpcs:ignore
+	$res = $controller->advance( false );
+	eq( 'db-done marker advances straight to finalize', $res['phase'], CreateStagingController::PHASE_FINALIZE );
+	eq( 'db-done marker does not re-run db verb', $called, 0 );
+	eq( 'db-done marker deleted after transition', file_exists( $job_dir . '/db-done' ), false );
 	rrmdir( $root );
 
 	echo "\n-----------------------------------------\n";

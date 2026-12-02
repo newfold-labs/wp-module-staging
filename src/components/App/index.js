@@ -823,6 +823,7 @@ const App = () => {
 							isProduction={ isProduction }
 							hasStaging={ hasStaging }
 							createInProgress={ createInProgress }
+							cloneInProgress={ cloneInProgress }
 							createMe={ createStaging }
 							deleteMe={ deleteStaging }
 							deployMe={ deployStaging }

@@ -22,6 +22,7 @@ const StagingSite = ( {
     isProduction,
     hasStaging,
     createInProgress,
+    cloneInProgress,
     createMe,
     deleteMe,
     deployMe,
@@ -55,12 +56,15 @@ const StagingSite = ( {
             description={!hasStaging ? ( createInProgress ? creatingStagingSite : noStagingSite ) :
                 <Radio
                     checked={isProduction !== true}
+                    disabled={ Boolean( cloneInProgress ) }
                     label={isProduction ? notCurrentlyEditing : currentlyEditing }
                     id="newfold-staging-toggle"
                     name="newfold-staging-selector"
                     value="staging"
                     onChange={() => {
-                        switchToMe();
+                        if ( ! cloneInProgress ) {
+                            switchToMe();
+                        }
                     }}
                 />
             }
@@ -130,7 +134,7 @@ const StagingSite = ( {
                             </Button>
 
                             <Button
-                                disabled={isProduction ? false : true }
+                                disabled={ isProduction ? Boolean( cloneInProgress ) : true }
                                 variant="error"
                                 id="staging-delete-button"
                                 title={deleteStagingSite}

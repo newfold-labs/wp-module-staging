@@ -81,6 +81,9 @@ class StagingCreateControllerWPUnitTest extends \lucatume\WPBrowser\TestCase\WPT
 		delete_option( 'staging_auth_token' );
 		delete_option( 'staging_config' );
 		delete_option( 'staging_environment' );
+		if ( file_exists( ABSPATH . '/nfd-private/nfd-staging.log' ) ) {
+			wp_delete_file( ABSPATH . '/nfd-private/nfd-staging.log' );
+		}
 		parent::tearDown();
 	}
 
@@ -92,6 +95,9 @@ class StagingCreateControllerWPUnitTest extends \lucatume\WPBrowser\TestCase\WPT
 	 */
 	public function test_stepped_create_lifecycle_guards_and_completion() {
 		$this->set_up_fixture_tree();
+
+		// Pre-flight checkProductionBootstrap() runs one probe + one object-cache eviction via exec().
+		$this->queue_bootstrap_ok( 1 );
 
 		$controller = new CreateStagingController(
 			$this->staging,
@@ -243,12 +249,152 @@ class StagingCreateControllerWPUnitTest extends \lucatume\WPBrowser\TestCase\WPT
 		);
 		$this->simulate_bash_lock( $token );
 
+		// Tick 1 completes CopyEngine enumeration and stays in PHASE_COPY.
 		$this->staging->runContentCopyCron();
+		$status = $this->staging->getContentCopyStatus( 'create' );
+		$this->assertSame( 'running', $status['status'] );
+		$this->assertSame( CreateStagingController::PHASE_COPY, $status['phase'] );
+		$this->assertNotFalse( wp_next_scheduled( Staging::CONTENT_COPY_CRON_HOOK ) );
 
+		// Tick 2 copies the fixture files and advances to PHASE_DB.
+		$this->staging->runContentCopyCron();
 		$status = $this->staging->getContentCopyStatus( 'create' );
 		$this->assertSame( 'running', $status['status'] );
 		$this->assertSame( CreateStagingController::PHASE_DB, $status['phase'] );
 		$this->assertNotFalse( wp_next_scheduled( Staging::CONTENT_COPY_CRON_HOOK ) );
+	}
+
+	/**
+	 * Real Staging::runCreateStagingVerb() -> Staging::runCommand() integration:
+	 * drives all 3 bash verbs without a custom runner, preserves nfd-staging.log across every verb,
+	 * shares one job lock token, and reuses staging_config on a retried create_staging_setup.
+	 *
+	 * @return void
+	 */
+	public function test_stepped_create_runs_through_staging_run_command_and_preserves_log() {
+		$this->set_up_fixture_tree();
+
+		$log_dir  = ABSPATH . '/nfd-private';
+		$log_file = $log_dir . '/nfd-staging.log';
+		wp_mkdir_p( $log_dir );
+		file_put_contents( $log_file, "SENTINEL_CREATE_LOG\n" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+
+		$this->queue_bootstrap_ok( 1 );
+
+		$created_staging_dir = '';
+		$db_saw_copied_file  = false;
+		$tokens_seen         = array();
+
+		StagingWPUnitTest::$exec_responses[] = array(
+			'output'   => array( '{"status":"success","message":"Staging setup complete."}' ),
+			'status'   => 0,
+			'callback' => function ( $command ) use ( &$created_staging_dir, &$tokens_seen ) {
+				$cfg                 = get_option( 'staging_config' );
+				$created_staging_dir = is_array( $cfg ) && ! empty( $cfg['staging_dir'] ) ? $cfg['staging_dir'] : '';
+				wp_mkdir_p( $created_staging_dir . '/wp-content/uploads' );
+				wp_mkdir_p( $created_staging_dir . '/wp-content/themes' );
+				wp_mkdir_p( $created_staging_dir . '/wp-content/plugins' );
+				$tok           = $this->token_from_command( $command );
+				$tokens_seen[] = $tok;
+				$this->simulate_bash_lock( $tok );
+				$this->write_marker( 'setup-done', $tok );
+			},
+		);
+
+		StagingWPUnitTest::$exec_responses[] = array(
+			'output'   => array( '{"status":"success","message":"Staging database setup complete."}' ),
+			'status'   => 0,
+			'callback' => function ( $command ) use ( &$created_staging_dir, &$db_saw_copied_file, &$tokens_seen ) {
+				$db_saw_copied_file = file_exists( $created_staging_dir . '/wp-content/uploads/a.txt' );
+				$tok                = $this->token_from_command( $command );
+				$tokens_seen[]      = $tok;
+				$this->simulate_bash_lock( $tok );
+				$this->write_marker( 'db-done', $tok );
+			},
+		);
+
+		StagingWPUnitTest::$exec_responses[] = array(
+			'output'   => array( '{"status":"success","message":"Staging website created successfully.","reload":"true"}' ),
+			'status'   => 0,
+			'callback' => function ( $command ) use ( &$tokens_seen ) {
+				$tok           = $this->token_from_command( $command );
+				$tokens_seen[] = $tok;
+				$this->write_finalized_marker( $tok );
+				$this->release_simulated_bash_lock();
+			},
+		);
+
+		$controller = new CreateStagingController( $this->staging );
+		$res        = $controller->advance( true );
+		$guard      = 0;
+		while ( 'running' === $res['status'] && $guard < 20 ) {
+			$res = $controller->advance( false );
+			++$guard;
+		}
+
+		$this->assertSame( 'success', $res['status'] );
+		$this->assertSame( CreateStagingController::PHASE_DONE, $res['phase'] );
+		$this->assertTrue( $db_saw_copied_file );
+		$this->assertCount( 3, $tokens_seen );
+		$this->assertSame( $tokens_seen[0], $tokens_seen[1] );
+		$this->assertSame( $tokens_seen[0], $tokens_seen[2] );
+
+		// nfd-staging.log must NOT be wiped by stepped create verbs.
+		$this->assertFileExists( $log_file );
+		$this->assertStringContainsString( 'SENTINEL_CREATE_LOG', (string) file_get_contents( $log_file ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+
+		// Retrying create_staging_setup must reuse existing staging_config for this production_dir
+		// instead of generating a new random staging/<id>.
+		$original_dir                        = get_option( 'staging_config' )['staging_dir'];
+		StagingWPUnitTest::$exec_responses[] = array(
+			'output' => array( '{"status":"success","message":"Staging setup complete."}' ),
+			'status' => 0,
+		);
+		$retry_res                           = $this->staging->runCreateStagingVerb( 'create_staging_setup', Staging::randomToken() );
+		$this->assertIsArray( $retry_res );
+		$this->assertSame( $original_dir, get_option( 'staging_config' )['staging_dir'] );
+	}
+
+	/**
+	 * Queue successful exec() responses for N bootstrap checks (each runs probe + cache eviction).
+	 *
+	 * @param int $checks Number of bootstrap checks expected.
+	 *
+	 * @return void
+	 */
+	private function queue_bootstrap_ok( $checks ) {
+		for ( $i = 0; $i < $checks * 2; $i++ ) {
+			StagingWPUnitTest::$exec_responses[] = array(
+				'output' => array( '' ),
+				'status' => 0,
+			);
+		}
+	}
+
+	/**
+	 * Extract the trailing single-quoted lock token argument from a mocked shell command.
+	 *
+	 * @param string $command Shell command captured by exec() mock.
+	 *
+	 * @return string
+	 */
+	private function token_from_command( $command ) {
+		preg_match_all( "/'([^']*)'/", $command, $matches );
+		return ! empty( $matches[1] ) ? (string) end( $matches[1] ) : '';
+	}
+
+	/**
+	 * Write a named completion marker inside copy-create.
+	 *
+	 * @param string $name  Marker filename.
+	 * @param string $token Lock token.
+	 *
+	 * @return void
+	 */
+	private function write_marker( $name, $token ) {
+		$dir = $this->temp_production_dir . '/nfd-private/copy-create';
+		wp_mkdir_p( $dir );
+		file_put_contents( $dir . '/' . $name, $token ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
 	}
 
 	/**

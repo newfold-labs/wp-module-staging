@@ -139,8 +139,8 @@ class StagingHealthCheck {
 	 * @return void
 	 */
 	protected function repair_production_site() {
-		if ( $this->staging->isCreateInProgress() ) {
-			$this->log( 'INFO', 'production_check', 'Skipping health check while stepped staging creation is in progress.' );
+		if ( $this->staging->isCreateInProgress() || $this->staging->hasIncompleteCreate() ) {
+			$this->log( 'INFO', 'production_check', 'Skipping health check while stepped staging creation is incomplete.' );
 			return;
 		}
 
