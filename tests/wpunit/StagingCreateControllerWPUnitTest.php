@@ -12,6 +12,7 @@ require_once __DIR__ . '/StagingCommandLockProbeStub.php';
 /**
  * Tests the stepped, chunked staging create flow (CreateStagingController + Staging + StagingHealthCheck + StagingApi).
  *
+ * @covers \NewfoldLabs\WP\Module\Staging\Copy\AbstractSteppedCopyController
  * @covers \NewfoldLabs\WP\Module\Staging\Copy\CreateStagingController
  * @covers \NewfoldLabs\WP\Module\Staging\Staging
  * @covers \NewfoldLabs\WP\Module\Staging\StagingHealthCheck
@@ -356,6 +357,456 @@ class StagingCreateControllerWPUnitTest extends \lucatume\WPBrowser\TestCase\WPT
 	}
 
 	/**
+	 * Pre-flight checks fail cleanly when not on production, when staging already exists,
+	 * or when the production bootstrap probe fails; advancing an errored job stays in error.
+	 *
+	 * @return void
+	 */
+	public function test_preflight_failures_and_error_phase_handling() {
+		$this->set_up_fixture_tree();
+
+		$calls      = array();
+		$controller = new CreateStagingController(
+			$this->staging,
+			function ( $verb ) use ( &$calls ) {
+				$calls[] = $verb;
+				return array( 'status' => 'success' );
+			}
+		);
+
+		// 1. Not on production environment.
+		update_option( 'staging_environment', 'staging' );
+		$res = $controller->advance( true );
+		$this->assertSame( 'error', $res['status'] );
+		$this->assertSame( CreateStagingController::PHASE_ERROR, $res['phase'] );
+		$this->assertEmpty( $calls );
+
+		// Advancing an already-errored job returns the error envelope without running verbs.
+		$again = $controller->advance( false );
+		$this->assertSame( 'error', $again['status'] );
+		$this->assertSame( CreateStagingController::PHASE_ERROR, $again['phase'] );
+		$this->assertEmpty( $calls );
+
+		// 2. Staging directory already exists on disk.
+		update_option( 'staging_environment', 'production' );
+		$existing_dir = $this->temp_production_dir . '/staging/already-here';
+		wp_mkdir_p( $existing_dir );
+		update_option(
+			'staging_config',
+			array(
+				'production_dir' => $this->temp_production_dir,
+				'production_url' => 'https://test.local',
+				'staging_dir'    => $existing_dir,
+				'staging_url'    => 'https://test.local/staging/already-here',
+			)
+		);
+		$this->staging->getConfig( false );
+		$res = $controller->advance( true );
+		$this->assertSame( 'error', $res['status'] );
+		$this->assertStringContainsString( 'already exists', $res['message'] );
+		$this->assertEmpty( $calls );
+
+		// 3. Production bootstrap check failure.
+		update_option(
+			'staging_config',
+			array(
+				'production_dir' => $this->temp_production_dir,
+				'production_url' => 'https://test.local',
+				'staging_dir'    => '',
+				'staging_url'    => '',
+			)
+		);
+		$this->staging->getConfig( false );
+		$this->queue_bootstrap_fail();
+		$res = $controller->advance( true );
+		$this->assertSame( 'error', $res['status'] );
+		$this->assertSame( CreateStagingController::PHASE_ERROR, $res['phase'] );
+		$this->assertEmpty( $calls );
+	}
+
+	/**
+	 * Step markers (setup-done, db-done, finalized) and live own-PID checks recover safely
+	 * without re-running completed verbs or clobbering a live bash worker.
+	 *
+	 * @return void
+	 */
+	public function test_step_markers_and_live_pid_recovery() {
+		$this->set_up_fixture_tree();
+
+		$staging_dir = $this->temp_production_dir . '/staging/6161';
+		wp_mkdir_p( $staging_dir . '/wp-content/uploads' );
+		update_option(
+			'staging_config',
+			array(
+				'creation_date'  => 'Dec 1, 2026',
+				'production_dir' => $this->temp_production_dir,
+				'production_url' => 'https://test.local',
+				'staging_dir'    => $staging_dir,
+				'staging_url'    => 'https://test.local/staging/6161',
+			)
+		);
+		$this->staging->getConfig( false );
+
+		$token      = Staging::randomToken();
+		$calls      = array();
+		$controller = new CreateStagingController(
+			$this->staging,
+			function ( $verb ) use ( &$calls ) {
+				$calls[] = $verb;
+				return array(
+					'status'  => 'error',
+					'message' => 'Simulated timeout in ' . $verb,
+				);
+			}
+		);
+
+		// Setup: own live pid stays running without calling create_staging_setup.
+		$this->write_phase_state(
+			array(
+				'phase'           => CreateStagingController::PHASE_SETUP,
+				'started_at'      => time(),
+				'lock_token'      => $token,
+				'setup_attempted' => true,
+			)
+		);
+		$this->simulate_bash_lock( $token, getmypid() );
+		$res = $controller->advance( false );
+		$this->assertSame( 'running', $res['status'] );
+		$this->assertSame( CreateStagingController::PHASE_SETUP, $res['phase'] );
+		$this->assertEmpty( $calls );
+
+		// Setup: setup-done marker advances directly to PHASE_COPY without re-running verb.
+		$this->simulate_bash_lock( $token );
+		$this->write_marker( 'setup-done', $token );
+		$res = $controller->advance( false );
+		$this->assertSame( 'running', $res['status'] );
+		$this->assertSame( CreateStagingController::PHASE_COPY, $res['phase'] );
+		$this->assertEmpty( $calls );
+
+		// DB: own live pid stays running without re-running create_staging_db.
+		$this->write_phase_state(
+			array(
+				'phase'           => CreateStagingController::PHASE_DB,
+				'started_at'      => time(),
+				'lock_token'      => $token,
+				'staging_dir'     => $staging_dir,
+				'setup_attempted' => true,
+				'db_attempted'    => true,
+			)
+		);
+		$this->simulate_bash_lock( $token, getmypid() );
+		$res = $controller->advance( false );
+		$this->assertSame( 'running', $res['status'] );
+		$this->assertSame( CreateStagingController::PHASE_DB, $res['phase'] );
+		$this->assertEmpty( $calls );
+
+		// DB: db-done marker advances directly to PHASE_FINALIZE without re-running verb.
+		$this->simulate_bash_lock( $token );
+		$this->write_marker( 'db-done', $token );
+		$res = $controller->advance( false );
+		$this->assertSame( 'running', $res['status'] );
+		$this->assertSame( CreateStagingController::PHASE_FINALIZE, $res['phase'] );
+		$this->assertEmpty( $calls );
+
+		// Finalize: own live pid stays running without re-running create_staging_finalize.
+		$this->write_phase_state(
+			array(
+				'phase'              => CreateStagingController::PHASE_FINALIZE,
+				'started_at'         => time(),
+				'lock_token'         => $token,
+				'staging_dir'        => $staging_dir,
+				'setup_attempted'    => true,
+				'db_attempted'       => true,
+				'finalize_attempted' => true,
+			)
+		);
+		$this->simulate_bash_lock( $token, getmypid() );
+		$res = $controller->advance( false );
+		$this->assertSame( 'running', $res['status'] );
+		$this->assertSame( CreateStagingController::PHASE_FINALIZE, $res['phase'] );
+		$this->assertEmpty( $calls );
+
+		// Finalize: finalized marker completes PHASE_DONE even after lock is gone.
+		$this->release_simulated_bash_lock();
+		$this->write_finalized_marker( $token );
+		$this->assertFalse( $controller->hasIncompleteStaging() );
+		$res = $controller->advance( false );
+		$this->assertSame( 'success', $res['status'] );
+		$this->assertSame( CreateStagingController::PHASE_DONE, $res['phase'] );
+		$this->assertEmpty( $calls );
+	}
+
+	/**
+	 * Stale active create jobs honor finalized markers, clean up stale copies, keep failed-cleanup
+	 * creates hidden via hasIncompleteStaging(), retry cleanup on restart, and never clobber PHASE_DONE.
+	 *
+	 * @return void
+	 */
+	public function test_stale_job_handling_and_has_incomplete_staging_gating() {
+		$this->set_up_fixture_tree();
+
+		$staging_dir = $this->temp_production_dir . '/staging/7171';
+		wp_mkdir_p( $staging_dir . '/wp-content/uploads' );
+		update_option(
+			'staging_config',
+			array(
+				'creation_date'  => 'Dec 1, 2026',
+				'production_dir' => $this->temp_production_dir,
+				'production_url' => 'https://test.local',
+				'staging_dir'    => $staging_dir,
+				'staging_url'    => 'https://test.local/staging/7171',
+			)
+		);
+		$this->staging->getConfig( false );
+
+		$token        = Staging::randomToken();
+		$cleanup_fail = true;
+		$calls        = array();
+		$controller   = new CreateStagingController(
+			$this->staging,
+			function ( $verb ) use ( &$calls, &$cleanup_fail ) {
+				$calls[] = $verb;
+				if ( 'create_staging_cleanup' === $verb && $cleanup_fail ) {
+					return array(
+						'status'  => 'error',
+						'message' => 'Cleanup failed temporarily.',
+					);
+				}
+				return array(
+					'status'  => 'success',
+					'message' => 'ok',
+				);
+			}
+		);
+
+		// 1. Stale PHASE_COPY keeps hasIncompleteStaging() true and runs cleanup on advance().
+		$this->write_phase_state(
+			array(
+				'phase'           => CreateStagingController::PHASE_COPY,
+				'started_at'      => time() - 7200,
+				'lock_token'      => $token,
+				'staging_dir'     => $staging_dir,
+				'setup_attempted' => true,
+			),
+			time() - 7200
+		);
+		$this->assertTrue( $controller->hasIncompleteStaging() );
+		$this->assertFalse( $this->staging->stagingExists() );
+
+		$res = $controller->advance( false );
+		$this->assertSame( 'error', $res['status'] );
+		$this->assertSame( CreateStagingController::PHASE_ERROR, $res['phase'] );
+		$this->assertSame( array( 'create_staging_cleanup' ), $calls );
+		// Because cleanup failed, needs_cleanup remains true and staging stays hidden.
+		$this->assertTrue( $controller->hasIncompleteStaging() );
+		$this->assertFalse( $this->staging->stagingExists() );
+
+		// Restart retries cleanup in beforeResetLocked() before starting the new job.
+		$cleanup_fail = false;
+		$calls        = array();
+		$this->queue_bootstrap_ok( 1 );
+		// Remove existing staging dir only when cleanup succeeds on restart.
+		$restart_controller = new CreateStagingController(
+			$this->staging,
+			function ( $verb ) use ( &$calls, $staging_dir ) {
+				$calls[] = $verb;
+				if ( 'create_staging_cleanup' === $verb && is_dir( $staging_dir ) ) {
+					rmdir( $staging_dir . '/wp-content/uploads' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+					rmdir( $staging_dir . '/wp-content' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+					rmdir( $staging_dir ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+				}
+				return array(
+					'status'  => 'error',
+					'message' => 'stop after cleanup',
+				);
+			}
+		);
+		$restart_controller->advance( true );
+		$this->assertSame( 'create_staging_cleanup', $calls[0] );
+
+		// 2. Stale PHASE_FINALIZE with finalized marker finishes cleanly instead of failing.
+		wp_mkdir_p( $staging_dir );
+		$token2 = Staging::randomToken();
+		$this->write_phase_state(
+			array(
+				'phase'              => CreateStagingController::PHASE_FINALIZE,
+				'started_at'         => time() - 7200,
+				'lock_token'         => $token2,
+				'staging_dir'        => $staging_dir,
+				'setup_attempted'    => true,
+				'finalize_attempted' => true,
+			),
+			time() - 7200
+		);
+		$this->write_finalized_marker( $token2 );
+		$calls = array();
+		$res   = $controller->advance( false );
+		$this->assertSame( 'success', $res['status'] );
+		$this->assertSame( CreateStagingController::PHASE_DONE, $res['phase'] );
+		$this->assertEmpty( $calls );
+		$this->assertFalse( $controller->hasIncompleteStaging() );
+
+		// 3. Stale PHASE_DONE is never expired into PHASE_ERROR on advance(false).
+		touch( $this->temp_production_dir . '/nfd-private/copy-create/phase-state.json', time() - 7200 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_touch
+		$done_res = $controller->advance( false );
+		$this->assertSame( 'success', $done_res['status'] );
+		$this->assertSame( CreateStagingController::PHASE_DONE, $done_res['phase'] );
+		$status = $controller->status();
+		$this->assertSame( 'success', $status['status'] );
+	}
+
+	/**
+	 * Lock loss during copy/db/finalize and verb failures during setup/db/finalize fail safely
+	 * and trigger cleanup when a staging directory exists on disk.
+	 *
+	 * @return void
+	 */
+	public function test_lock_loss_and_verb_failures_trigger_cleanup() {
+		$this->set_up_fixture_tree();
+
+		$staging_dir = $this->temp_production_dir . '/staging/8181';
+		wp_mkdir_p( $staging_dir . '/wp-content/uploads' );
+		update_option(
+			'staging_config',
+			array(
+				'creation_date'  => 'Dec 1, 2026',
+				'production_dir' => $this->temp_production_dir,
+				'production_url' => 'https://test.local',
+				'staging_dir'    => $staging_dir,
+				'staging_url'    => 'https://test.local/staging/8181',
+			)
+		);
+		$this->staging->getConfig( false );
+
+		$token = Staging::randomToken();
+		$calls = array();
+
+		$controller = new CreateStagingController(
+			$this->staging,
+			function ( $verb ) use ( &$calls ) {
+				$calls[] = $verb;
+				if ( 'create_staging_cleanup' === $verb ) {
+					return array( 'status' => 'success' );
+				}
+				return array(
+					'status'  => 'error',
+					'message' => 'Verb failed: ' . $verb,
+				);
+			}
+		);
+
+		// Lock lost during PHASE_COPY, PHASE_DB, and PHASE_FINALIZE fails cleanly.
+		foreach ( array( CreateStagingController::PHASE_COPY, CreateStagingController::PHASE_DB, CreateStagingController::PHASE_FINALIZE ) as $phase ) {
+			$calls = array();
+			$this->write_phase_state(
+				array(
+					'phase'           => $phase,
+					'started_at'      => time(),
+					'lock_token'      => $token,
+					'staging_dir'     => $staging_dir,
+					'setup_attempted' => true,
+				)
+			);
+			$this->simulate_bash_lock( Staging::randomToken() );
+			$res = $controller->advance( false );
+			$this->assertSame( 'error', $res['status'] );
+			$this->assertStringContainsString( 'lost its lock', $res['message'] );
+			$this->assertEmpty( $calls );
+		}
+
+		// Verb failures in setup, db, and finalize invoke create_staging_cleanup when staging_dir exists.
+		$phase_verbs = array(
+			CreateStagingController::PHASE_SETUP    => 'create_staging_setup',
+			CreateStagingController::PHASE_DB       => 'create_staging_db',
+			CreateStagingController::PHASE_FINALIZE => 'create_staging_finalize',
+		);
+		foreach ( $phase_verbs as $phase => $expected_verb ) {
+			$calls = array();
+			$this->write_phase_state(
+				array(
+					'phase'           => $phase,
+					'started_at'      => time(),
+					'lock_token'      => $token,
+					'staging_dir'     => $staging_dir,
+					'setup_attempted' => true,
+				)
+			);
+			$this->simulate_bash_lock( $token );
+			$res = $controller->advance( false );
+			$this->assertSame( 'error', $res['status'] );
+			$this->assertSame( array( $expected_verb, 'create_staging_cleanup' ), $calls );
+		}
+
+		// Setup succeeding without actually creating staging_dir fails and triggers cleanup.
+		$calls            = array();
+		$missing_dir      = $this->temp_production_dir . '/staging/missing-dir';
+		$empty_controller = new CreateStagingController(
+			$this->staging,
+			function ( $verb ) use ( &$calls, $missing_dir ) {
+				$calls[] = $verb;
+				if ( 'create_staging_setup' === $verb ) {
+					update_option(
+						'staging_config',
+						array(
+							'production_dir' => $this->temp_production_dir,
+							'production_url' => 'https://test.local',
+							'staging_dir'    => $missing_dir,
+							'staging_url'    => 'https://test.local/staging/missing-dir',
+						)
+					);
+				}
+				return array( 'status' => 'success' );
+			}
+		);
+		$this->write_phase_state(
+			array(
+				'phase'           => CreateStagingController::PHASE_SETUP,
+				'started_at'      => time(),
+				'lock_token'      => $token,
+				'setup_attempted' => true,
+			)
+		);
+		$res = $empty_controller->advance( false );
+		$this->assertSame( 'error', $res['status'] );
+		$this->assertStringContainsString( 'not created during setup', $res['message'] );
+		$this->assertSame( array( 'create_staging_setup', 'create_staging_cleanup' ), $calls );
+	}
+
+	/**
+	 * Queue a failing exec() response for one bootstrap check (probe fatal + cache eviction).
+	 *
+	 * @return void
+	 */
+	private function queue_bootstrap_fail() {
+		StagingWPUnitTest::$exec_responses[] = array(
+			'output' => array( 'PHP Fatal error: broken plugin' ),
+			'status' => 255,
+		);
+		StagingWPUnitTest::$exec_responses[] = array(
+			'output' => array( '' ),
+			'status' => 0,
+		);
+	}
+
+	/**
+	 * Persist a phase-state.json file inside copy-create, optionally backdating its mtime.
+	 *
+	 * @param array    $state State payload.
+	 * @param int|null $mtime Optional mtime override.
+	 *
+	 * @return void
+	 */
+	private function write_phase_state( array $state, $mtime = null ) {
+		$dir = $this->temp_production_dir . '/nfd-private/copy-create';
+		wp_mkdir_p( $dir );
+		$path = $dir . '/phase-state.json';
+		file_put_contents( $path, wp_json_encode( $state ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		if ( null !== $mtime ) {
+			touch( $path, $mtime ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_touch
+		}
+	}
+
+	/**
 	 * Queue successful exec() responses for N bootstrap checks (each runs probe + cache eviction).
 	 *
 	 * @param int $checks Number of bootstrap checks expected.
@@ -428,15 +879,16 @@ class StagingCreateControllerWPUnitTest extends \lucatume\WPBrowser\TestCase\WPT
 	 * Write a simulated staging command lock file held by this job's token.
 	 *
 	 * @param string $token Lock token.
+	 * @param int    $pid   Recorded worker PID (defaults to a departed PID).
 	 *
 	 * @return void
 	 */
-	private function simulate_bash_lock( $token ) {
+	private function simulate_bash_lock( $token, $pid = self::DEPARTED_VERB_PID ) {
 		$dir = $this->temp_production_dir . '/nfd-private';
 		wp_mkdir_p( $dir );
 		file_put_contents( // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
 			$dir . '/nfd-staging-command.lock',
-			'active:' . time() . ':' . $token . ':' . self::DEPARTED_VERB_PID
+			'active:' . time() . ':' . $token . ':' . (int) $pid
 		);
 	}
 
