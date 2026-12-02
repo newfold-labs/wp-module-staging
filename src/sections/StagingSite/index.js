@@ -11,6 +11,7 @@ import { useState } from '@wordpress/element';
 const {
     title,
     noStagingSite,
+    creatingStagingSite,
     createStagingSite,
     deleteStagingSite,
     deleteDescription
@@ -20,6 +21,7 @@ const StagingSite = ( {
     getAppText,
     isProduction,
     hasStaging,
+    createInProgress,
     createMe,
     deleteMe,
     deployMe,
@@ -50,7 +52,7 @@ const StagingSite = ( {
     return (
         <Container.SettingsField
             title={title}
-            description={!hasStaging ? noStagingSite :
+            description={!hasStaging ? ( createInProgress ? creatingStagingSite : noStagingSite ) :
                 <Radio
                     checked={isProduction !== true}
                     label={isProduction ? notCurrentlyEditing : currentlyEditing }
@@ -69,6 +71,7 @@ const StagingSite = ( {
                         <Button
                             variant="secondary"
                             id="staging-create-button"
+                            disabled={ Boolean( createInProgress ) }
                             onClick={() => {
                                 createMe()
                             }}>

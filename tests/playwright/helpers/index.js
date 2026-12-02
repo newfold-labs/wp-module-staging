@@ -258,8 +258,9 @@ export function validateStagingOperativeParams( parsed ) {
 		if ( method !== 'POST' ) {
 			return 'copy/advance requires POST';
 		}
-		if ( params.get( 'type' ) !== 'deploy_files' ) {
-			return 'copy/advance requires type=deploy_files';
+		const type = params.get( 'type' );
+		if ( type !== 'deploy_files' && type !== 'create' && type !== 'clone' ) {
+			return 'copy/advance requires type=deploy_files, type=create, or type=clone';
 		}
 		const restart = params.get( 'restart' );
 		if ( restart !== '0' && restart !== '1' ) {
@@ -431,6 +432,7 @@ export async function navigateToStagingPage( page ) {
 
 export async function mockStagingApi( page, fixture ) {
 	const tracker = createStagingRequestTracker();
+	let cloneAdvanceCalls = 0;
 
 	await registerStagingRoutes( page, {
 		tracker,
@@ -443,9 +445,34 @@ export async function mockStagingApi( page, fixture ) {
 			}
 			if (
 				parsed.method === 'POST' &&
-				parsed.route === STAGING_API_ROUTES.clone
+				parsed.route === STAGING_API_ROUTES.copyAdvance &&
+				parsed.params.get( 'type' ) === 'clone'
 			) {
-				return { fulfill: { body: FIXTURES.stagingClone } };
+				cloneAdvanceCalls += 1;
+				const restart = parsed.params.get( 'restart' );
+				if ( cloneAdvanceCalls === 1 ) {
+					expect( restart ).toBe( '1' );
+					return {
+						fulfill: {
+							body: {
+								status: 'running',
+								phase: 'copy',
+								progress: { percent: 50 },
+							},
+						},
+					};
+				}
+				expect( restart ).toBe( '0' );
+				return {
+					fulfill: {
+						body: {
+							...FIXTURES.stagingClone,
+							phase: 'done',
+							progress: { percent: 100 },
+							cloneInProgress: false,
+						},
+					},
+				};
 			}
 			return null;
 		},
@@ -575,6 +602,7 @@ export async function setupDeployAllMocks( page, options = {} ) {
 export async function setupProductionEnvironmentMocks( page ) {
 	const tracker = createStagingRequestTracker();
 	let currentFixture = FIXTURES.stagingInit;
+	let createAdvanceCalls = 0;
 
 	await registerStagingRoutes( page, {
 		tracker,
@@ -603,11 +631,36 @@ export async function setupProductionEnvironmentMocks( page ) {
 			}
 			if (
 				parsed.method === 'POST' &&
-				parsed.route === STAGING_API_ROUTES.root
+				parsed.route === STAGING_API_ROUTES.copyAdvance &&
+				parsed.params.get( 'type' ) === 'create'
 			) {
+				createAdvanceCalls += 1;
+				const restart = parsed.params.get( 'restart' );
+				await new Promise( ( resolve ) => setTimeout( resolve, 150 ) );
+				if ( createAdvanceCalls === 1 ) {
+					expect( restart ).toBe( '1' );
+					return {
+						fulfill: {
+							body: {
+								status: 'running',
+								phase: 'copy',
+								progress: { percent: 50 },
+							},
+						},
+					};
+				}
+				expect( restart ).toBe( '0' );
 				currentFixture = FIXTURES.stagingCreate;
-				await new Promise( ( resolve ) => setTimeout( resolve, 250 ) );
-				return { fulfill: { body: FIXTURES.stagingCreate } };
+				return {
+					fulfill: {
+						body: {
+							...FIXTURES.stagingCreate,
+							phase: 'done',
+							progress: { percent: 100 },
+							createInProgress: false,
+						},
+					},
+				};
 			}
 			if (
 				parsed.method === 'GET' &&
@@ -623,7 +676,7 @@ export async function setupProductionEnvironmentMocks( page ) {
 	return tracker;
 }
 
-/** Isolated clone-error path: only POST clone passes through to backend. */
+/** Isolated clone-error path: only POST copy/advance (type=clone) passes through to backend. */
 export async function setupCloneErrorMocks( page ) {
 	const tracker = createStagingRequestTracker();
 
@@ -639,7 +692,8 @@ export async function setupCloneErrorMocks( page ) {
 			}
 			if (
 				parsed.method === 'POST' &&
-				parsed.route === STAGING_API_ROUTES.clone
+				parsed.route === STAGING_API_ROUTES.copyAdvance &&
+				parsed.params.get( 'type' ) === 'clone'
 			) {
 				return { continue: true, record: true };
 			}

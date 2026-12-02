@@ -139,6 +139,11 @@ class StagingHealthCheck {
 	 * @return void
 	 */
 	protected function repair_production_site() {
+		if ( $this->staging->isCreateInProgress() ) {
+			$this->log( 'INFO', 'production_check', 'Skipping health check while stepped staging creation is in progress.' );
+			return;
+		}
+
 		$config         = $this->staging->getConfig( false );
 		$production_dir = StagingPath::normalize_trailing_slash( ABSPATH );
 		$production_url = site_url();

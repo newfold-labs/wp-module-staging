@@ -3255,6 +3255,360 @@ create() {
   log "DEBUG" "create:final_echo" "JSON printed"
 }
 
+# --- Stepped create verbs (driven by CreateStagingController over many short requests) ---
+# Split create() into bounded bash phases around the PHP CopyEngine content copy:
+#   1. create_staging_setup    -> prefix, staging dir, schema-only dump, core download/symlink, wp-config
+#   2. (PHP CopyEngine bursts) -> wp-content/{uploads,themes,plugins}
+#   3. create_staging_db       -> prefix rewrite, FK normalize, schema import, server-side copy, triggers, key rename
+#   4. create_staging_finalize -> staging env, search-replace, config import, coming soon, rewrite flush, .htaccess
+#   *. create_staging_cleanup  -> best-effort teardown of partial staging on PHP-side failure or abandonment
+#
+# All four verbs take the per-job lock token (${11}) via lock_check so they share one hold on the
+# site-wide staging mutex. setup and db set STAGING_LOCK_KEEP=1; finalize and cleanup release it.
+
+create_staging_setup() {
+  log "INFO" "create_staging_setup" "[STEP] Start."
+
+  STAGING_PREFIX=$(compute_staging_prefix "$DB_PREFIX")
+  log "INFO" "create_staging_setup" "[STEP] Staging table prefix: ${DB_PREFIX} -> ${STAGING_PREFIX}"
+  set_staging_config_value production_prefix "$DB_PREFIX"
+  set_staging_config_value staging_prefix "$STAGING_PREFIX"
+
+  log "INFO" "create_staging_setup" "[STEP] Move to production directory."
+  set +e
+  cd "$PRODUCTION_DIR"
+  CD_STATUS=$?
+  set -e
+  if [ $CD_STATUS -ne 0 ]; then
+    log "ERROR" "create_staging_setup:cd_prod" "Unable to move to production directory."
+    error 'Unable to move to production directory.'
+  fi
+
+  log "INFO" "create_staging_setup" "[STEP] Get WP Version."
+  set +e
+  WP_VER=$(wp core version 2>/dev/null | tr -d '\n')
+  WP_VER_STATUS=$?
+  set -e
+  if [ $WP_VER_STATUS -ne 0 ]; then
+    log "ERROR" "create_staging_setup:wp_version" "Output: $WP_VER"
+    error 'Unable to get WP version.'
+  fi
+
+  log "INFO" "create_staging_setup" "[STEP] Create staging directory."
+  set +e
+  mkdir -p "$STAGING_DIR"
+  MKDIR_STATUS=$?
+  set -e
+  if [ $MKDIR_STATUS -ne 0 ] || [ ! -d "$STAGING_DIR" ]; then
+    log "ERROR" "create_staging_setup:mkdir" "Unable to create staging directory."
+    delete_temp_staging 1 "Unable to create staging directory."
+  fi
+
+  log "INFO" "create_staging_setup" "[STEP] Export database schema."
+  if ! dump_schema_only "$STAGING_DIR/.export-sql" "create:db_export" "$PRODUCTION_DIR" "$PRODUCTION_TABLES"; then
+    delete_temp_staging 1 "Unable to export database schema."
+  fi
+
+  log "INFO" "create_staging_setup" "[STEP] Set env prod."
+  set +e
+  ENV_OUTPUT=$(wp option update staging_environment production --skip-themes --skip-plugins --quiet 2>&1)
+  ENV_STATUS=$?
+  set -e
+  if [ -n "$ENV_OUTPUT" ]; then
+    log "ERROR" "create_staging_setup:set_env_prod" "Output: $ENV_OUTPUT"
+  fi
+  if [ $ENV_STATUS -ne 0 ]; then
+    delete_temp_staging 1 "Unable to set environment."
+  fi
+
+  log "INFO" "create_staging_setup" "[STEP] Move to staging directory."
+  set +e
+  cd "$STAGING_DIR"
+  CD2_STATUS=$?
+  set -e
+  if [ $CD2_STATUS -ne 0 ]; then
+    delete_temp_staging 2 "Unable to move to staging directory."
+  fi
+
+  log "INFO" "create_staging_setup" "[STEP] Core download/check symlink."
+  if [ -L "$PRODUCTION_DIR/index.php" ]; then
+    echo "path=$STAGING_DIR" > /nfssys/etc/wp_symink_watch/$(whoami).notify
+    echo "SetEnv WP_ABSPATH $STAGING_DIR" > .htaccess
+  else
+    set +e
+    CORE_OUTPUT=$(wp core download --version="$WP_VER" --force --skip-content 2>&1)
+    CORE_STATUS=$?
+    set -e
+    if [ -n "$CORE_OUTPUT" ]; then
+      log "ERROR" "create_staging_setup:core_download" "Output: $CORE_OUTPUT"
+    fi
+    if [ $CORE_STATUS -ne 0 ]; then
+      delete_temp_staging 2 "Unable to install WordPress in staging directory."
+    fi
+    sync_php_ai_client "$PRODUCTION_DIR" "$STAGING_DIR" "delete_temp_staging 2 'Unable to sync php-ai-client.'"
+  fi
+
+  # Ensure wp-content roots exist so CopyEngine has destinations even when a production dir is empty.
+  set +e
+  mkdir -p "$STAGING_DIR/wp-content/uploads" "$STAGING_DIR/wp-content/themes" "$STAGING_DIR/wp-content/plugins"
+  CONTENT_DIR_STATUS=$?
+  set -e
+  if [ $CONTENT_DIR_STATUS -ne 0 ]; then
+    delete_temp_staging 2 "Unable to create wp-content directories."
+  fi
+  if [ -f "$PRODUCTION_DIR/wp-content/index.php" ]; then
+    cp -p "$PRODUCTION_DIR/wp-content/index.php" "$STAGING_DIR/wp-content/index.php" 2>/dev/null || true
+  fi
+
+  log "INFO" "create_staging_setup" "[STEP] Set core config."
+  set +e
+  CONFIG_OUTPUT=$(wp core config --dbhost="$DB_HOST" --dbname="$DB_NAME" --dbuser="$DB_USER" --dbpass="$DB_PASS" --dbprefix="$STAGING_PREFIX" --skip-themes --skip-plugins --quiet 2>&1)
+  CONFIG_STATUS=$?
+  set -e
+  if [ -n "$CONFIG_OUTPUT" ]; then
+    log "ERROR" "create_staging_setup:core_config" "Output: $CONFIG_OUTPUT"
+  fi
+  if [ $CONFIG_STATUS -ne 0 ]; then
+    delete_temp_staging 2 "Unable to configure WordPress."
+  fi
+
+  # The job continues in PHP (CopyEngine bursts) and then in later verbs, so keep the mutex.
+  STAGING_LOCK_KEEP=1
+
+  log "INFO" "create_staging_setup:end" "Staging setup complete."
+  echo '{"status":"success","message":"Staging setup complete."}'
+}
+
+create_staging_db() {
+  log "INFO" "create_staging_db" "[STEP] Start."
+
+  set +e
+  cd "$STAGING_DIR"
+  CD_STATUS=$?
+  set -e
+  if [ $CD_STATUS -ne 0 ]; then
+    delete_temp_staging 2 "Unable to move to staging directory."
+  fi
+
+  # Resolve the exact table prefix written during create_staging_setup.
+  STAGING_PREFIX=$(read_staging_prefix)
+  log "INFO" "create_staging_db" "[STEP] Using staging table prefix: ${STAGING_PREFIX}"
+
+  log "INFO" "create_staging_db" "[STEP] Update prefix SQL."
+  if [ ! -f "$STAGING_DIR/.export-sql" ]; then
+    log "ERROR" "create_staging_db:update_prefix_sql" "SQL export file not found: $STAGING_DIR/.export-sql"
+    delete_temp_staging 2 "SQL export file not found."
+  fi
+  if ! rewrite_dump_prefixes "$STAGING_DIR/.export-sql" "$DB_PREFIX" "$STAGING_PREFIX" "staging_" 1 "$PRODUCTION_TABLES"; then
+    log "ERROR" "create_staging_db:update_prefix_sql" "Unable to update database prefix."
+    delete_temp_staging 2 "Unable to update database prefix."
+  fi
+
+  log "INFO" "create_staging_db:update_prefix_sql" "Normalizing/uniquifying constraint names for staging"
+  if ! normalize_fk_names "$STAGING_DIR/.export-sql" "create:update_prefix_sql" "staging_"; then
+    log "ERROR" "create_staging_db:update_prefix_sql" "Unable to normalize constraint names."
+    delete_temp_staging 2 "Unable to normalize constraint names."
+  fi
+
+  log "INFO" "create_staging_db" "[STEP] Import database schema."
+  local import_charset
+  import_charset=$(resolve_db_charset "$STAGING_DIR")
+  set +e
+  IMPORT_OUTPUT=$(wp db import "$STAGING_DIR/.export-sql" --default-character-set="$import_charset" --skip-themes --skip-plugins --quiet 2>&1)
+  IMPORT_STATUS=$?
+  set -e
+  if [ $IMPORT_STATUS -ne 0 ] || echo "$IMPORT_OUTPUT" | grep -qE "ERROR [0-9]+ \(.*\)"; then
+    while IFS= read -r line; do
+      [ "$line" != "0" ] && [ -n "$line" ] && log "ERROR" "create_staging_db:db_import" "Output: $line"
+    done <<< "$IMPORT_OUTPUT"
+    delete_temp_staging 3 "Unable to import database schema."
+  fi
+
+  log "INFO" "create_staging_db" "[STEP] Copy table data."
+  if ! copy_table_data_server_side "$PRODUCTION_DIR" "$DB_PREFIX" "$STAGING_PREFIX" "create:copy_data" "$PRODUCTION_TABLES"; then
+    delete_temp_staging 3 "Unable to copy table data to staging."
+  fi
+
+  log "INFO" "create_staging_db" "[STEP] Copy triggers."
+  if ! copy_triggers "$PRODUCTION_DIR" "$STAGING_DIR" "$PRODUCTION_TABLES" "$DB_PREFIX" "$STAGING_PREFIX" "staging_" "create:copy_triggers"; then
+    delete_temp_staging 3 "Unable to copy triggers to staging."
+  fi
+
+  log "INFO" "create_staging_db" "[STEP] Rename prefix-dependent keys in staging DB."
+  if ! rename_prefixed_keys_to_staging "$STAGING_DIR" "create:rename_prefixed_keys"; then
+    delete_temp_staging 3 "Unable to rename prefix-dependent keys in staging DB."
+  fi
+
+  log "INFO" "create_staging_db" "[STEP] Delete SQL export."
+  set +e
+  rm -f "$STAGING_DIR/.export-sql" > /dev/null 2>&1
+  RM_STATUS=$?
+  set -e
+  if [ $RM_STATUS -ne 0 ]; then
+    log "ERROR" "create_staging_db:delete_sql_export" "Unable to delete SQL export file."
+    delete_temp_staging 3 "Unable to delete SQL export file."
+  fi
+
+  # Finalize still needs to run under this job's hold.
+  STAGING_LOCK_KEEP=1
+
+  log "INFO" "create_staging_db:end" "Staging database setup complete."
+  echo '{"status":"success","message":"Staging database setup complete."}'
+}
+
+create_staging_finalize() {
+  log "INFO" "create_staging_finalize" "[STEP] Start."
+
+  set +e
+  cd "$STAGING_DIR"
+  CD_STATUS=$?
+  set -e
+  if [ $CD_STATUS -ne 0 ]; then
+    delete_temp_staging 3 "Unable to move to staging directory."
+  fi
+
+  STAGING_PREFIX=$(read_staging_prefix)
+
+  log "INFO" "create_staging_finalize" "[STEP] Set env staging."
+  set +e
+  ENV2_OUTPUT=$(wp option update staging_environment staging --skip-themes --skip-plugins --quiet 2>&1)
+  ENV2_STATUS=$?
+  set -e
+  if [ -n "$ENV2_OUTPUT" ]; then
+    log "ERROR" "create_staging_finalize:set_env_staging" "Output: $ENV2_OUTPUT"
+  fi
+  if [ $ENV2_STATUS -ne 0 ]; then
+    delete_temp_staging 3 "Unable to set environment."
+  fi
+
+  log "INFO" "create_staging_finalize" "[STEP] Set WP_ENVIRONMENT_TYPE staging."
+  set +e
+  ENV3_OUTPUT=$(wp config set WP_ENVIRONMENT_TYPE staging --type=constant --quiet --skip-themes --skip-plugins --path="$STAGING_DIR" 2>&1)
+  ENV3_STATUS=$?
+  set -e
+  if [ -n "$ENV3_OUTPUT" ]; then
+    log "ERROR" "create_staging_finalize:set_env_staging_wpconfig" "Output: $ENV3_OUTPUT"
+  fi
+
+  log "INFO" "create_staging_finalize" "[STEP] Search replace URLs."
+  set +e
+  search_replace_paced "$STAGING_DIR" "$PRODUCTION_URL" "$STAGING_URL" "create:search_replace" "$STAGING_PREFIX"
+  SR_STATUS=$?
+  set -e
+  if [ $SR_STATUS -ne 0 ]; then
+    delete_temp_staging 4 "Unable to update URLs on staging."
+  fi
+
+  log "INFO" "create_staging_finalize" "[STEP] Import config."
+  if ! copy_staging_config_option "$STAGING_DIR" "create:import_config"; then
+    delete_temp_staging 4 "Unable to import global config on staging."
+  fi
+
+  log "INFO" "create_staging_finalize" "[STEP] Coming soon ON."
+  set +e
+  CS_OUTPUT=$(wp option update nfd_coming_soon 'true' --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet 2>&1)
+  CS_STATUS=$?
+  set -e
+  if [ -n "$CS_OUTPUT" ]; then
+    log "ERROR" "create_staging_finalize:coming_soon" "Output: $CS_OUTPUT"
+  fi
+  if [ $CS_STATUS -ne 0 ]; then
+    delete_temp_staging 4 "Unable to turn on Coming Soon page in staging."
+  fi
+
+  log "INFO" "create_staging_finalize" "[STEP] Flush rewrite."
+  set +e
+  RF_OUTPUT=$(wp rewrite flush --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet 2>&1)
+  RF_STATUS=$?
+  set -e
+  if [ -n "$RF_OUTPUT" ]; then
+    log "ERROR" "create_staging_finalize:rewrite_flush" "Output: $RF_OUTPUT"
+  fi
+  if [ $RF_STATUS -ne 0 ]; then
+    delete_temp_staging 4 "Unable to flush rewrite rules."
+  fi
+
+  log "INFO" "create_staging_finalize" "[STEP] Rewrite htaccess."
+  set +e
+  HTA_OUTPUT=$(rewrite_htaccess "$STAGING_DIR" 2>&1)
+  HTA_STATUS=$?
+  set -e
+  if [ -n "$HTA_OUTPUT" ]; then
+    log "ERROR" "create_staging_finalize:rewrite_htaccess" "Output: $HTA_OUTPUT"
+  fi
+  if [ $HTA_STATUS -ne 0 ]; then
+    delete_temp_staging 4 "Unable to rewrite .htaccess."
+  fi
+
+  # Write a deterministic completion marker inside nfd-private/copy-create BEFORE releasing the
+  # mutex, so if the PHP request waiting on this verb timed out right before reading stdout, the
+  # next poll sees the marker matching this job's lock token and reports success instead of
+  # mistaking the released lock for a lost lock and cleaning up a completed staging site.
+  local job_dir="${PRODUCTION_DIR%/}/nfd-private/copy-create"
+  if [ -d "$job_dir" ] && [ -n "${11:-}" ]; then
+    printf '%s' "${11}" > "${job_dir}/finalized" 2>/dev/null || true
+  fi
+
+  release_staging_lock
+
+  log "SUCCESS" "create:end" "Staging website created successfully."
+  echo '{"status":"success","message":"Staging website created successfully.","reload":"true"}'
+}
+
+# Best-effort teardown of partial staging artifacts invoked by PHP when a stepped create fails
+# during the PHP copy phase or is abandoned/restarted. Unlike delete_temp_staging, this exits 0
+# with a JSON success response and guards strictly against touching production tables or paths.
+create_staging_cleanup() {
+  log "INFO" "create_staging_cleanup" "[STEP] Start."
+
+  local cleanup_prefix=""
+  if [ -f "$STAGING_DIR/wp-config.php" ]; then
+    cleanup_prefix=$(awk -F"['\"]" '/^[[:space:]]*\$table_prefix[[:space:]]*=/ {print $2; exit}' "$STAGING_DIR/wp-config.php" 2>/dev/null || true)
+  fi
+  if [ -z "$cleanup_prefix" ] && [ -n "$PRODUCTION_DIR" ]; then
+    cleanup_prefix=$(wp option pluck staging_config staging_prefix --path="$PRODUCTION_DIR" --skip-themes --skip-plugins 2>/dev/null | tr -d '\r\n' || true)
+  fi
+
+  set +e
+  # Drop staging tables only when a distinct, non-empty staging prefix was found.
+  if [ -n "$cleanup_prefix" ] && [ "$cleanup_prefix" != "$DB_PREFIX" ] && [ -f "$PRODUCTION_DIR/wp-config.php" ]; then
+    local wp_config="$PRODUCTION_DIR/wp-config.php"
+    local db_name db_user db_pass db_host drop_like
+    db_name=$(grep DB_NAME "$wp_config" | cut -d \' -f 4)
+    db_user=$(grep DB_USER "$wp_config" | cut -d \' -f 4)
+    db_pass=$(grep DB_PASSWORD "$wp_config" | cut -d \' -f 4)
+    db_host=$(grep DB_HOST "$wp_config" | cut -d \' -f 4)
+    if [ -n "$db_name" ] && [ -n "$db_user" ]; then
+      drop_like=$(printf '%s' "$cleanup_prefix" | sed 's/[_%]/\\&/g')
+      local tbl
+      while IFS= read -r tbl; do
+        [ -n "$tbl" ] || continue
+        mysql -h "$db_host" -u "$db_user" -p"$db_pass" "$db_name" -e "DROP TABLE \`${tbl}\`;" 2>/dev/null
+      done < <(mysql -h "$db_host" -u "$db_user" -p"$db_pass" "$db_name" -e "SHOW TABLES LIKE '${drop_like}%';" 2>/dev/null | tail -n +2)
+      log "INFO" "create_staging_cleanup" "Dropped staging tables matching prefix ${cleanup_prefix}."
+    fi
+  fi
+
+  if [ -n "$PRODUCTION_DIR" ] && [ -d "$PRODUCTION_DIR" ]; then
+    wp option delete staging_config --path="$PRODUCTION_DIR" --skip-themes --skip-plugins --quiet 2>/dev/null
+    wp option delete staging_environment --path="$PRODUCTION_DIR" --skip-themes --skip-plugins --quiet 2>/dev/null
+  fi
+
+  # Guard against removing anything outside <production>/staging/<id>.
+  local prod_norm="${PRODUCTION_DIR%/}"
+  local staging_norm="${STAGING_DIR%/}"
+  if [ -n "$staging_norm" ] && [ -n "$prod_norm" ] && [[ "$staging_norm" == "${prod_norm}/staging/"* ]] && [ -d "$staging_norm" ]; then
+    rm -rf "$staging_norm"
+    log "INFO" "create_staging_cleanup" "Removed partial staging directory ${staging_norm}."
+  fi
+  set -e
+
+  release_staging_lock
+
+  log "INFO" "create_staging_cleanup:end" "Temporary staging cleaned up."
+  echo '{"status":"success","message":"Temporary staging cleaned up."}'
+}
+
 destroy() {
   log "INFO" "destroy" "[STEP] Start destroy."
   log "INFO" "destroy" "[STEP] Move to production directory."
@@ -3507,6 +3861,201 @@ clone() {
 
   log "SUCCESS" "clone:end" "Website cloned successfully."
   echo '{"status":"success","message":"Website cloned successfully."}'
+}
+
+# --- Stepped clone verbs (driven by CloneStagingController over many short requests) ---
+# Split clone() into bounded bash phases around the PHP CopyEngine delta copy:
+#   1. clone_staging_setup    -> sweep stale -new/-old on staging, dump schema-only .export-sql, update WP core (--skip-content)
+#   2. (PHP CopyEngine bursts)-> build staging/wp-content/{uploads,themes,plugins}-new using hardlink-dest against existing staging
+#   3. clone_staging_db       -> save session tokens, drop staging tables/views, rewrite & import schema, copy data/triggers, restore sessions
+#   4. clone_staging_finalize -> staging env, WP_ENVIRONMENT_TYPE, search-replace, config import, coming soon, rewrite, .htaccess,
+#                                atomic promote of -new over staging, release mutex, discard -old asides
+#   *. clone_staging_cleanup  -> sweep stale -new/-old and .export-sql on PHP-side failure or abandonment
+
+clone_staging_setup() {
+  log "INFO" "clone_staging_setup" "[STEP] Start."
+
+  cd "$PRODUCTION_DIR" || error 'Unable to move to production directory.'
+
+  cleanup_failed_new_content_dirs "$STAGING_DIR"
+  for d in uploads themes plugins; do
+    [ ! -e "$STAGING_DIR/wp-content/$d-new" ] || error "Unable to clear stale $d-new before clone."
+    [ ! -e "$STAGING_DIR/wp-content/$d-old" ] || error "Unable to clear stale $d-old before clone."
+  done
+
+  log "INFO" "clone_staging_setup" "[STEP] Export database schema."
+  if ! dump_schema_only "$STAGING_DIR/.export-sql" "clone:db_export" "$PRODUCTION_DIR" "$PRODUCTION_TABLES"; then
+    error "Unable to export database schema."
+  fi
+
+  log "INFO" "clone_staging_setup" "[STEP] Core download/check symlink."
+  if [ -L "$PRODUCTION_DIR/index.php" ]; then
+    echo "path=$STAGING_DIR" > "/nfssys/etc/wp_symink_watch/$(whoami).notify"
+  else
+    WP_VER=$(wp core version 2>/dev/null | tr -d '\n')
+    [ -n "$WP_VER" ] || error 'Unable to get WP version.'
+    # --skip-content is load-bearing here: CopyEngine hardlinks unchanged files from staging's
+    # existing wp-content into "-new", and extracting stock bundled themes/plugins would overwrite
+    # staging's content before CopyEngine reads/hardlinks it.
+    run_or_fail "clone_staging_setup:core_download" "Unable to install WordPress in staging directory." \
+      wp core download --version="$WP_VER" --force --path="$STAGING_DIR" --skip-content --skip-themes --skip-plugins --quiet
+    sync_php_ai_client "$PRODUCTION_DIR" "$STAGING_DIR"
+  fi
+
+  STAGING_LOCK_KEEP=1
+
+  log "INFO" "clone_staging_setup:end" "Clone setup complete."
+  echo '{"status":"success","message":"Clone setup complete."}'
+}
+
+clone_staging_db() {
+  log "INFO" "clone_staging_db" "[STEP] Start."
+
+  cd "$PRODUCTION_DIR" || error 'Unable to move to production directory.'
+
+  STAGING_PREFIX=$(read_staging_prefix)
+  log "INFO" "clone_staging_db" "[STEP] Staging table prefix: ${DB_PREFIX} -> ${STAGING_PREFIX}"
+
+  local SESSIONS=""
+  if [ "0" != "$USER_ID" ]; then
+    log "INFO" "clone_staging_db:get_sessions" "Fetching session tokens for user $USER_ID"
+    set +e
+    SESSIONS=$(wp user meta get "$USER_ID" session_tokens --format=json --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet 2>&1)
+    local SESS_STATUS=$?
+    set -e
+    if [ $SESS_STATUS -ne 0 ]; then
+      log "ERROR" "clone_staging_db:get_sessions" "Failed to fetch session tokens. Output: $SESSIONS"
+      SESSIONS=""
+    fi
+  fi
+
+  if [ ! -f "$STAGING_DIR/.export-sql" ]; then
+    log "ERROR" "clone_staging_db" "SQL export file not found: $STAGING_DIR/.export-sql"
+    error "SQL export file not found."
+  fi
+
+  log "INFO" "clone_staging_db" "[STEP] Drop existing staging views and tables."
+  drop_views_and_tables "$STAGING_DIR"
+
+  log "INFO" "clone_staging_db" "[STEP] Rewrite prefixes and normalize constraints."
+  if ! rewrite_dump_prefixes "$STAGING_DIR/.export-sql" "$DB_PREFIX" "$STAGING_PREFIX" "staging_" 1 "$PRODUCTION_TABLES"; then
+    log "ERROR" "clone_staging_db:rewrite_prefix" "Unable to update database prefix."
+    error "Unable to update database prefix."
+  fi
+  if ! normalize_fk_names "$STAGING_DIR/.export-sql" "clone:normalize_constraint" "staging_"; then
+    log "ERROR" "clone_staging_db:normalize_constraint" "Unable to normalize constraint names."
+    error "Unable to normalize constraint names."
+  fi
+
+  cd "$STAGING_DIR" || error 'Unable to move to staging directory.'
+  local import_charset
+  import_charset=$(resolve_db_charset "$STAGING_DIR")
+
+  log "INFO" "clone_staging_db" "[STEP] Import database schema."
+  run_or_fail "clone:db_import_schema" "Unable to import database schema." \
+    wp db import "$STAGING_DIR/.export-sql" --default-character-set="$import_charset" --skip-themes --skip-plugins --quiet
+
+  log "INFO" "clone_staging_db" "[STEP] Copy table data server-side."
+  if ! copy_table_data_server_side "$PRODUCTION_DIR" "$DB_PREFIX" "$STAGING_PREFIX" "clone:copy_data" "$PRODUCTION_TABLES"; then
+    error "Unable to copy table data to staging."
+  fi
+
+  log "INFO" "clone_staging_db" "[STEP] Copy triggers."
+  if ! copy_triggers "$PRODUCTION_DIR" "$STAGING_DIR" "$PRODUCTION_TABLES" "$DB_PREFIX" "$STAGING_PREFIX" "staging_" "clone:copy_triggers"; then
+    error "Unable to copy triggers to staging."
+  fi
+
+  log "INFO" "clone_staging_db" "[STEP] Rename prefix-dependent keys in staging DB."
+  if ! rename_prefixed_keys_to_staging "$STAGING_DIR" "clone:rename_prefixed_keys"; then
+    error "Unable to rename prefix-dependent keys in staging DB."
+  fi
+
+  if [ "0" != "$USER_ID" ] && [ -n "$SESSIONS" ]; then
+    set +e
+    wp user meta update "$USER_ID" session_tokens "$SESSIONS" --format=json --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet 2>/dev/null
+    set -e
+  fi
+
+  rm -f "$STAGING_DIR/.export-sql"
+
+  STAGING_LOCK_KEEP=1
+
+  log "INFO" "clone_staging_db:end" "Clone database setup complete."
+  echo '{"status":"success","message":"Clone database setup complete."}'
+}
+
+clone_staging_finalize() {
+  log "INFO" "clone_staging_finalize" "[STEP] Start."
+
+  cd "$STAGING_DIR" || error 'Unable to move to staging directory.'
+
+  STAGING_PREFIX=$(read_staging_prefix)
+
+  log "INFO" "clone_staging_finalize" "[STEP] Set staging environment."
+  run_or_fail "clone:set_env_staging" "Unable to set environment." \
+    wp option update staging_environment staging --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet
+
+  set +e
+  local ENV_OUT
+  ENV_OUT=$(wp config set WP_ENVIRONMENT_TYPE staging --type=constant --quiet --skip-themes --skip-plugins --path="$STAGING_DIR" 2>&1)
+  if [ -n "$ENV_OUT" ]; then
+    log "ERROR" "clone_staging_finalize:set_env_staging_wpconfig" "Output: $ENV_OUT"
+  fi
+  set -e
+
+  log "INFO" "clone_staging_finalize" "[STEP] Search replace URLs."
+  if ! search_replace_paced "$STAGING_DIR" "$PRODUCTION_URL" "$STAGING_URL" "clone:search_replace" "$STAGING_PREFIX"; then
+    error "Unable to update URLs on staging."
+  fi
+
+  log "INFO" "clone_staging_finalize" "[STEP] Import staging config."
+  if ! copy_staging_config_option "$STAGING_DIR" "clone:import_config"; then
+    error "Unable to import global config on staging."
+  fi
+
+  log "INFO" "clone_staging_finalize" "[STEP] Coming soon ON & rewrite flush."
+  run_or_fail "clone:coming_soon" "Unable to turn on Coming Soon page in staging." \
+    wp option update nfd_coming_soon 'true' --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet
+  run_or_fail "clone:rewrite_flush" "Unable to flush rewrite rules." \
+    wp rewrite flush --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet
+  rewrite_htaccess "$STAGING_DIR"
+
+  log "INFO" "clone_staging_finalize" "[STEP] Promote new staging content directories."
+  finalize_new_content_dirs "$STAGING_DIR" || {
+    cleanup_failed_new_content_dirs "$STAGING_DIR"
+    error "Unable to finalize cloned content directories."
+  }
+
+  # Write completion marker BEFORE releasing the mutex (and before discarding potentially huge
+  # `-old` asides) so if the waiting PHP request times out during aside deletion, the next poll
+  # recognizes the completed clone immediately.
+  local job_dir="${PRODUCTION_DIR%/}/nfd-private/copy-clone"
+  if [ -d "$job_dir" ] && [ -n "${11:-}" ]; then
+    printf '%s' "${11}" > "${job_dir}/finalized" 2>/dev/null || true
+  fi
+
+  release_staging_lock
+
+  discard_content_asides "$STAGING_DIR"
+
+  log "SUCCESS" "clone:end" "Website cloned successfully."
+  echo '{"status":"success","message":"Website cloned successfully."}'
+}
+
+clone_staging_cleanup() {
+  log "INFO" "clone_staging_cleanup" "[STEP] Start."
+
+  set +e
+  if [ -n "$STAGING_DIR" ] && [ -d "$STAGING_DIR" ]; then
+    cleanup_failed_new_content_dirs "$STAGING_DIR"
+    rm -f "$STAGING_DIR/.export-sql"
+  fi
+  set -e
+
+  release_staging_lock
+
+  log "INFO" "clone_staging_cleanup:end" "Clone cleanup complete."
+  echo '{"status":"success","message":"Clone cleanup complete."}'
 }
 
 deploy_files() {
@@ -3959,11 +4508,11 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
       ;;
   esac
 
-  # The stepped content-deploy verbs are three steps of ONE job, so they share one hold on the mutex
-  # by presenting the same per-job token (ContentCopyController generates it and passes it as the
-  # last argument). Every other command takes a lock of its own.
+  # The stepped content-deploy, create, and clone verbs are steps of ONE job, so they share one hold
+  # on the mutex by presenting the same per-job token (ContentCopyController / CreateStagingController /
+  # CloneStagingController generates it and passes it as the last argument).
   case "$1" in
-    deploy_content_setup|deploy_content_core|deploy_content_finalize)
+    deploy_content_setup|deploy_content_core|deploy_content_finalize|create_staging_setup|create_staging_db|create_staging_finalize|create_staging_cleanup|clone_staging_setup|clone_staging_db|clone_staging_finalize|clone_staging_cleanup)
       # Fail closed rather than take a lock under a token PHP does not know: the verb would hold the
       # mutex for the rest of the job (STAGING_LOCK_KEEP) and no later step could ever reclaim it.
       [ -n "${11:-}" ] || error 'Missing staging lock token.' 'lock_check:token_missing'
@@ -3974,8 +4523,16 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 
   case "$1" in
     create) create "$@";;
+    create_staging_setup) create_staging_setup "$@";;
+    create_staging_db) create_staging_db "$@";;
+    create_staging_finalize) create_staging_finalize "$@";;
+    create_staging_cleanup) create_staging_cleanup "$@";;
     destroy) destroy "$@";;
     clone) clone "$@";;
+    clone_staging_setup) clone_staging_setup "$@";;
+    clone_staging_db) clone_staging_db "$@";;
+    clone_staging_finalize) clone_staging_finalize "$@";;
+    clone_staging_cleanup) clone_staging_cleanup "$@";;
     deploy_files) deploy_files "$@";;
     deploy_content_setup) deploy_content_setup "$@";;
     deploy_content_core) deploy_content_core "$@";;

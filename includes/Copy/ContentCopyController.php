@@ -519,6 +519,8 @@ class ContentCopyController {
 			return $this->fail( $state, isset( $result['message'] ) ? $result['message'] : __( 'Copying content files failed.', 'wp-module-staging' ) );
 		}
 
+		$this->logCopyProgress( $state, $result );
+
 		if ( 'success' === $result['status'] ) {
 			$state['phase'] = self::PHASE_CORE;
 		}
@@ -766,6 +768,8 @@ class ContentCopyController {
 	 * @return array
 	 */
 	private function fail( $state, $message ) {
+		$failed_phase     = isset( $state['phase'] ) ? (string) $state['phase'] : 'unknown';
+		$progress         = isset( $state['progress'] ) && is_array( $state['progress'] ) ? $state['progress'] : array();
 		$state['phase']   = self::PHASE_ERROR;
 		$state['message'] = $message;
 		$this->saveState( $state );
@@ -791,6 +795,19 @@ class ContentCopyController {
 				'command'    => self::DEPLOY_COMMAND,
 				'started_at' => $state['started_at'],
 				'message'    => $message,
+			)
+		);
+
+		$this->log(
+			'ERROR',
+			'deploy_content_copy',
+			sprintf(
+				'Failed during phase=%s (%d/%d files, %d%%): %s',
+				$failed_phase,
+				isset( $progress['files_done'] ) ? (int) $progress['files_done'] : 0,
+				isset( $progress['files_total'] ) ? (int) $progress['files_total'] : 0,
+				isset( $progress['percent'] ) ? (int) $progress['percent'] : 0,
+				$message
 			)
 		);
 
@@ -965,5 +982,80 @@ class ContentCopyController {
 		if ( ! rename( $tmp, $this->statePath() ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rename
 			wp_delete_file( $tmp );
 		}
+	}
+
+	/**
+	 * Log enumeration completion, 10% copy milestones, and copy completion to nfd-staging.log.
+	 *
+	 * @param array $state  Controller state (updated with milestone markers).
+	 * @param array $result Latest CopyEngine advance() result.
+	 *
+	 * @return void
+	 */
+	private function logCopyProgress( array &$state, array $result ) {
+		$progress    = isset( $result['progress'] ) && is_array( $result['progress'] ) ? $result['progress'] : array();
+		$copy_phase  = isset( $progress['phase'] ) ? (string) $progress['phase'] : '';
+		$files_done  = isset( $progress['files_done'] ) ? (int) $progress['files_done'] : 0;
+		$files_total = isset( $progress['files_total'] ) ? (int) $progress['files_total'] : 0;
+		$bytes_done  = isset( $progress['bytes_done'] ) ? (int) $progress['bytes_done'] : 0;
+		$bytes_total = isset( $progress['bytes_total'] ) ? (int) $progress['bytes_total'] : 0;
+		$percent     = isset( $progress['percent'] ) ? (int) $progress['percent'] : 0;
+
+		if ( empty( $state['log_enum_done'] ) && in_array( $copy_phase, array( CopyCheckpoint::PHASE_COPY, CopyCheckpoint::PHASE_DONE ), true ) ) {
+			$state['log_enum_done'] = true;
+			$this->log(
+				'INFO',
+				'deploy_content_copy',
+				sprintf( 'Enumerated %d files (%d bytes); copying content.', $files_total, $bytes_total )
+			);
+		}
+
+		$bucket      = (int) ( floor( $percent / 10 ) * 10 );
+		$last_bucket = isset( $state['log_last_percent'] ) ? (int) $state['log_last_percent'] : 0;
+		if ( CopyCheckpoint::PHASE_COPY === $copy_phase && $bucket > $last_bucket ) {
+			$state['log_last_percent'] = $bucket;
+			$this->log(
+				'INFO',
+				'deploy_content_copy',
+				sprintf( 'Progress: %d%% (%d/%d files, %d/%d bytes).', $percent, $files_done, $files_total, $bytes_done, $bytes_total )
+			);
+		}
+
+		if ( 'success' === $result['status'] ) {
+			$this->log(
+				'INFO',
+				'deploy_content_copy',
+				sprintf( 'Copy complete (%d/%d files, %d bytes); moving to core.', $files_done, $files_total, $bytes_done )
+			);
+		}
+	}
+
+	/**
+	 * Append a best-effort log entry to nfd-private/nfd-staging.log using the lib/.staging format.
+	 *
+	 * @param string $level   Log level (INFO, ERROR, etc.).
+	 * @param string $step    Step tag.
+	 * @param string $message Log message.
+	 *
+	 * @return void
+	 */
+	private function log( $level, $step, $message ) {
+		$prod_dir = rtrim( (string) $this->staging->getProductionDir(), '/' );
+		if ( '' === $prod_dir ) {
+			return;
+		}
+		$log_dir  = $prod_dir . '/nfd-private';
+		$log_file = $log_dir . '/nfd-staging.log';
+		if ( ! is_dir( $log_dir ) && ! wp_mkdir_p( $log_dir ) ) {
+			return;
+		}
+		$htaccess = $log_dir . '/.htaccess';
+		if ( ! file_exists( $htaccess ) ) {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			@file_put_contents( $htaccess, "Order allow,deny\nDeny from all\n" );
+		}
+		$line = sprintf( "%s [%s] [%s] %s\n", gmdate( 'Y-m-d H:i:s' ), $level, $step, $message );
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		@file_put_contents( $log_file, $line, FILE_APPEND | LOCK_EX );
 	}
 }

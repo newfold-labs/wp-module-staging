@@ -515,6 +515,63 @@ do {
 eq( 'RS2 hot append-only file finishes within bounded bursts (no livelock)', $r['status'], 'success' );
 eq( 'RS2 copied prefix is >= initial 4MB snapshot', filesize( "$rs2dst/uploads/debug.log" ) >= 4000000, true );
 
+echo "== ERR1: CopyCheckpoint::save() captures OS error and CopyEngine surfaces it ==\n";
+$err_dir = "$ROOT/err1/ro-job";
+mkdir( $err_dir, 0755, true );
+chmod( $err_dir, 0555 );
+$cp_err = new CopyCheckpoint( "$err_dir/cursor.json" );
+$saved  = $cp_err->save();
+chmod( $err_dir, 0755 );
+eq( 'ERR1 save returns false in read-only dir', $saved, false );
+eq( 'ERR1 CopyCheckpoint::getLastError() captures non-empty OS reason', '' !== $cp_err->getLastError(), true );
+
+// Test CopyEngine surfacing CopyCheckpoint::getLastError() on cursor write failure.
+$e1src = "$ROOT/err1/wp-content";
+$e1dst = "$ROOT/err1/staging/wp-content";
+putf( "$e1src/uploads/a.txt", 'hello' );
+$e1job = "$ROOT/err1/job2";
+mkdir( $e1job, 0755, true );
+// Pre-create lock file so fopen(copy.lock, 'cb') succeeds while dir is read-only.
+touch( "$e1job/copy.lock" );
+chmod( $e1job, 0555 );
+$e1 = new CopyEngine(
+	array(
+		'source_root'    => $e1src,
+		'dest_root'      => $e1dst,
+		'dest_suffix'    => '',
+		'link_dest_root' => null,
+		'job_dir'        => $e1job,
+		'budget_seconds' => 10,
+	)
+);
+$r = $e1->advance();
+chmod( $e1job, 0755 );
+eq( 'ERR1 CopyEngine returns error when cursor cannot be written', $r['status'], 'error' );
+eq( 'ERR1 message keeps cursor prefix', 0 === strpos( $r['message'], 'Could not write the copy cursor.' ), true );
+eq( 'ERR1 message includes OS reason in parentheses', false !== strpos( $r['message'], '(' ), true );
+
+echo "== ERR2: FileCopier::copyOne() captures OS error and CopyEngine surfaces it after retries ==\n";
+$e2src = "$ROOT/err2/wp-content";
+$e2dst = "$ROOT/err2/staging/wp-content";
+$e2job = "$ROOT/err2/job";
+putf( "$e2src/uploads/secret.txt", 'topsecret' );
+chmod( "$e2src/uploads/secret.txt", 0000 );
+$e2 = new CopyEngine(
+	array(
+		'source_root'    => $e2src,
+		'dest_root'      => $e2dst,
+		'dest_suffix'    => '',
+		'link_dest_root' => null,
+		'job_dir'        => $e2job,
+		'budget_seconds' => 10,
+	)
+);
+$r = drive( $e2, 20 );
+chmod( "$e2src/uploads/secret.txt", 0644 );
+eq( 'ERR2 CopyEngine fails after retries on unreadable file', $r['status'], 'error' );
+eq( 'ERR2 FileCopier::getLastError() is non-empty', '' !== FileCopier::getLastError(), true );
+eq( 'ERR2 CopyEngine error message includes detail in parentheses', false !== strpos( $r['message'], '(' ), true );
+
 rmrf( $ROOT );
 echo "\n-----------------------------------------\n";
 printf( "copy-engine tests: %d passed, %d failed\n", $PASS, $FAIL );

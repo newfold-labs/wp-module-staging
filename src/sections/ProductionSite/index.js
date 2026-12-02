@@ -17,6 +17,7 @@ const {
 
 const ProductionSite = ({
 		hasStaging,
+		cloneInProgress,
 		isProduction,
 		productionUrl,
 		switchToMe,
@@ -45,7 +46,7 @@ const ProductionSite = ({
 					<Button
 						variant="secondary"
 						id="staging-clone-button"
-						disabled={isProduction ? false : true}
+						disabled={ ! isProduction || Boolean( cloneInProgress ) }
 						onClick={() => {
 							setModal(
 								cloneConfirm,

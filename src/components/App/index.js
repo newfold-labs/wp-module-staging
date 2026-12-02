@@ -60,6 +60,8 @@ const App = () => {
 	const [ isThinking, setIsThinking ] = useState( false );
 	const [ isError, setIsError ] = useState( false );
 	const [ hasStaging, setHasStaging ] = useState( null );
+	const [ createInProgress, setCreateInProgress ] = useState( false );
+	const [ cloneInProgress, setCloneInProgress ] = useState( false );
 	const [ isProduction, setIsProduction ] = useState( true );
 	const [ creationDate, setCreationDate ] = useState( null );
 	const [ productionDir, setProductionDir ] = useState( null );
@@ -91,6 +93,12 @@ const App = () => {
 	const setup = ( response ) => {
 		if ( response.hasOwnProperty( 'stagingExists' ) ) {
 			setHasStaging( response.stagingExists );
+		}
+		if ( response.hasOwnProperty( 'createInProgress' ) ) {
+			setCreateInProgress( Boolean( response.createInProgress ) );
+		}
+		if ( response.hasOwnProperty( 'cloneInProgress' ) ) {
+			setCloneInProgress( Boolean( response.cloneInProgress ) );
 		}
 		if ( response.hasOwnProperty( 'currentEnvironment' ) ) {
 			setIsProduction( response.currentEnvironment === 'production' );
@@ -167,30 +175,9 @@ const App = () => {
 		} );
 	};
 
-	const createStaging = () => {
-		//console.log('create staging');
+	const createStaging = async () => {
 		makeNotice( 'creating', working, createNoticeStartText, 'info', 8000 );
-		// setIsCreatingStaging(true);
-		stagingApiFetch( 'staging', null, 'POST', ( response ) => {
-			// console.log('Create Staging Callback', response);
-			if ( response.hasOwnProperty( 'status' ) ) {
-				if ( response.status === 'success' ) {
-					//setup with fresh data
-					setup( response );
-					makeNotice(
-						'created',
-						createNoticeCompleteText,
-						response.message
-					);
-				} else {
-					setError( response.message ); // report known error
-				}
-			} else {
-				setError( unknownErrorMsg ); // report unknown error
-			}
-			setIsThinking( false );
-			// setIsCreatingStaging(false);
-		} );
+		await createStagingStepped();
 	};
 
 	const deleteStaging = () => {
@@ -218,31 +205,9 @@ const App = () => {
 		} );
 	};
 
-	const clone = () => {
-		// console.log('clone production to staging');
+	const clone = async () => {
 		makeNotice( 'cloning', working, cloneNoticeStartText, 'info', 8000 );
-		stagingApiFetch( 'staging/clone', null, 'POST', ( response ) => {
-			// console.log('Clone Callback', response);
-			// validate response data
-			if ( response.hasOwnProperty( 'status' ) ) {
-				// setup with fresh data
-				if ( response.status === 'success' ) {
-					setHasStaging( true );
-					makeNotice(
-						'cloned',
-						cloneNoticeCompleteText,
-						response.message
-					);
-				} else {
-					setError( response.message );
-					setHasStaging( false );
-				}
-			} else {
-				setError( unknownErrorMsg ); // report unknown error
-				setHasStaging( false );
-			}
-			setIsThinking( false );
-		} );
+		await cloneStagingStepped();
 	};
 
 	const switchToStaging = () => {
@@ -434,12 +399,12 @@ const App = () => {
 	// this; it is a safety net, not an expected bound.
 	const COPY_MAX_BURSTS = 100000;
 
-	const advanceContentCopy = ( restart ) =>
+	const advanceContentCopy = ( type, restart ) =>
 		apiFetch( {
 			url: NewfoldRuntime.createApiUrl(
 				apiNamespace + 'staging/copy/advance',
 				{
-					type: 'deploy_files',
+					type,
 					// rest_sanitize_boolean reads '1'/'0'; only the first call restarts (discards any prior
 					// terminal job state), later calls resume the in-flight job.
 					restart: restart ? '1' : '0',
@@ -447,6 +412,162 @@ const App = () => {
 			),
 			method: 'POST',
 		} );
+
+	/**
+	 * Drive the stepped, chunked staging creation to completion by repeatedly POSTing the advance
+	 * route (`type=create`), one bounded burst or bash phase per call, until the server reports a
+	 * terminal status.
+	 *
+	 * @return {Promise<boolean>} Whether staging creation completed successfully.
+	 */
+	const createStagingStepped = async () => {
+		setIsThinking( true );
+		setCreateInProgress( true );
+		let restart = true;
+		const maxConsecutiveErrors = 10;
+		let consecutiveErrors = 0;
+
+		for ( let burst = 0; burst < COPY_MAX_BURSTS; burst++ ) {
+			let response;
+			try {
+				response = await advanceContentCopy( 'create', restart );
+			} catch ( error ) {
+				consecutiveErrors += 1;
+				if (
+					isCloudflareTimeout( error ) ||
+					consecutiveErrors < maxConsecutiveErrors
+				) {
+					await sleep( COPY_ADVANCE_INTERVAL_MS );
+					continue;
+				}
+				setCreateInProgress( false );
+				catchError( error );
+				return false;
+			}
+
+			restart = false;
+			consecutiveErrors = 0;
+
+			if ( ! response?.hasOwnProperty( 'status' ) ) {
+				setCreateInProgress( false );
+				setError( unknownErrorMessage );
+				setIsThinking( false );
+				return false;
+			}
+			if ( response.status === 'success' ) {
+				setup( response );
+				setCreateInProgress( false );
+				makeNotice(
+					'created',
+					createNoticeCompleteText,
+					response.message
+				);
+				setIsThinking( false );
+				return true;
+			}
+			if ( response.status === 'error' ) {
+				setCreateInProgress( false );
+				setError( response.message );
+				setIsThinking( false );
+				return false;
+			}
+
+			const percent = response?.progress?.percent;
+			if ( typeof percent === 'number' ) {
+				makeNotice(
+					'creating',
+					working,
+					`${ createNoticeStartText } (${ percent }%)`,
+					'info',
+					8000
+				);
+			}
+			await sleep( COPY_ADVANCE_INTERVAL_MS );
+		}
+
+		setCreateInProgress( false );
+		setError( unknownErrorMessage );
+		setIsThinking( false );
+		return false;
+	};
+
+	/**
+	 * Drive the stepped, chunked production-to-staging clone to completion by repeatedly POSTing
+	 * the advance route (`type=clone`), one bounded burst or bash phase per call, until the server
+	 * reports a terminal status.
+	 *
+	 * @return {Promise<boolean>} Whether cloning completed successfully.
+	 */
+	const cloneStagingStepped = async () => {
+		setIsThinking( true );
+		setCloneInProgress( true );
+		let restart = true;
+		const maxConsecutiveErrors = 10;
+		let consecutiveErrors = 0;
+
+		for ( let burst = 0; burst < COPY_MAX_BURSTS; burst++ ) {
+			let response;
+			try {
+				response = await advanceContentCopy( 'clone', restart );
+			} catch ( error ) {
+				consecutiveErrors += 1;
+				if (
+					isCloudflareTimeout( error ) ||
+					consecutiveErrors < maxConsecutiveErrors
+				) {
+					await sleep( COPY_ADVANCE_INTERVAL_MS );
+					continue;
+				}
+				setCloneInProgress( false );
+				catchError( error );
+				return false;
+			}
+
+			restart = false;
+			consecutiveErrors = 0;
+
+			if ( ! response?.hasOwnProperty( 'status' ) ) {
+				setCloneInProgress( false );
+				setError( unknownErrorMessage );
+				setIsThinking( false );
+				return false;
+			}
+			if ( response.status === 'success' ) {
+				setHasStaging( true );
+				setCloneInProgress( false );
+				makeNotice(
+					'cloned',
+					cloneNoticeCompleteText,
+					response.message
+				);
+				setIsThinking( false );
+				return true;
+			}
+			if ( response.status === 'error' ) {
+				setCloneInProgress( false );
+				setError( response.message );
+				setIsThinking( false );
+				return false;
+			}
+
+			const percent = response?.progress?.percent;
+			if ( typeof percent === 'number' ) {
+				makeNotice(
+					'cloning',
+					working,
+					`${ cloneNoticeStartText } (${ percent }%)`,
+					'info',
+					8000
+				);
+			}
+			await sleep( COPY_ADVANCE_INTERVAL_MS );
+		}
+
+		setCloneInProgress( false );
+		setError( unknownErrorMessage );
+		setIsThinking( false );
+		return false;
+	};
 
 	/**
 	 * Drive the stepped, chunked files deploy to completion by repeatedly POSTing the advance route,
@@ -469,7 +590,7 @@ const App = () => {
 		for ( let burst = 0; burst < COPY_MAX_BURSTS; burst++ ) {
 			let response;
 			try {
-				response = await advanceContentCopy( restart );
+				response = await advanceContentCopy( 'deploy_files', restart );
 			} catch ( error ) {
 				// Each burst is short, so a 524 here is unusual, but the burst still ran server-side and
 				// resumes from its cursor. Keep restart unchanged (so the first real call still restarts)
@@ -687,6 +808,7 @@ const App = () => {
 					<Container.Block separator className="newfold-staging-prod">
 						<ProductionSite
 							hasStaging={ hasStaging }
+							cloneInProgress={ cloneInProgress }
 							isProduction={ isProduction }
 							productionUrl={ productionUrl }
 							cloneMe={ clone }
@@ -700,6 +822,7 @@ const App = () => {
 							getAppText={ getAppText }
 							isProduction={ isProduction }
 							hasStaging={ hasStaging }
+							createInProgress={ createInProgress }
 							createMe={ createStaging }
 							deleteMe={ deleteStaging }
 							deployMe={ deployStaging }

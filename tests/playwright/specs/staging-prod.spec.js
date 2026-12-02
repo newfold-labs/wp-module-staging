@@ -80,7 +80,12 @@ test.describe( 'Staging Page - Production clone error', { tag: '@env-local' }, (
 
 		assertStagingRequests( tracker, [
 			{ method: 'GET', route: STAGING_API_ROUTES.root, count: 1 },
-			{ method: 'POST', route: STAGING_API_ROUTES.clone, count: 1 },
+			{
+				method: 'POST',
+				route: STAGING_API_ROUTES.copyAdvance,
+				count: 1,
+				params: { type: 'clone' },
+			},
 		] );
 	} );
 } );
@@ -97,7 +102,12 @@ test.describe( 'Staging Page - Production Environment', { tag: '@env-local' }, (
 
 		assertStagingRequests( tracker, [
 			{ method: 'GET', route: STAGING_API_ROUTES.root, count: 1 },
-			{ method: 'POST', route: STAGING_API_ROUTES.clone, count: 1 },
+			{
+				method: 'POST',
+				route: STAGING_API_ROUTES.copyAdvance,
+				count: 2,
+				params: { type: 'clone' },
+			},
 		] );
 	} );
 
@@ -192,7 +202,12 @@ test.describe( 'Staging Page - Production Environment', { tag: '@env-local' }, (
 		assertStagingRequests( tracker, [
 			{ method: 'GET', route: STAGING_API_ROUTES.root, count: 1 },
 			{ method: 'DELETE', route: STAGING_API_ROUTES.root, count: 1 },
-			{ method: 'POST', route: STAGING_API_ROUTES.root, count: 1 },
+			{
+				method: 'POST',
+				route: STAGING_API_ROUTES.copyAdvance,
+				count: 2,
+				params: { type: 'create' },
+			},
 			{
 				method: 'GET',
 				route: STAGING_API_ROUTES.switchTo,
@@ -203,7 +218,8 @@ test.describe( 'Staging Page - Production Environment', { tag: '@env-local' }, (
 
 		assertActionRequestSequence( tracker, [
 			`DELETE ${ STAGING_API_ROUTES.root }`,
-			`POST ${ STAGING_API_ROUTES.root }`,
+			`POST ${ STAGING_API_ROUTES.copyAdvance }`,
+			`POST ${ STAGING_API_ROUTES.copyAdvance }`,
 			`GET ${ STAGING_API_ROUTES.switchTo }`,
 		] );
 	} );

@@ -2,7 +2,9 @@
 namespace NewfoldLabs\WP\Module\Staging;
 
 use NewfoldLabs\WP\ModuleLoader\Container;
+use NewfoldLabs\WP\Module\Staging\Copy\CloneStagingController;
 use NewfoldLabs\WP\Module\Staging\Copy\ContentCopyController;
+use NewfoldLabs\WP\Module\Staging\Copy\CreateStagingController;
 use function NewfoldLabs\WP\ModuleLoader\container;
 
 /**
@@ -479,11 +481,55 @@ class Staging {
 	/**
 	 * Check if the staging exists
 	 *
+	 * Returns false while a stepped create job is still in progress so a half-built staging
+	 * directory on disk is never exposed as a ready staging site.
+	 *
 	 * @return bool
 	 */
 	public function stagingExists() {
+		if ( $this->isCreateInProgress() ) {
+			return false;
+		}
 		$stagingDir = $this->getStagingDir();
 		return ! empty( $stagingDir ) && file_exists( $stagingDir );
+	}
+
+	/**
+	 * Whether a stepped staging-create job is currently in progress.
+	 *
+	 * @return bool
+	 */
+	public function isCreateInProgress() {
+		$controller = new CreateStagingController( $this );
+		return $controller->isInProgress();
+	}
+
+	/**
+	 * Whether a stepped production-to-staging clone job is currently in progress.
+	 *
+	 * @return bool
+	 */
+	public function isCloneInProgress() {
+		$controller = new CloneStagingController( $this );
+		return $controller->isInProgress();
+	}
+
+	/**
+	 * Run the production bootstrap probe (exposed for CreateStagingController and CloneStagingController).
+	 *
+	 * @return true|\WP_Error
+	 */
+	public function checkProductionBootstrap() {
+		return $this->check_bootstrap( $this->getProductionDir() );
+	}
+
+	/**
+	 * Run the staging bootstrap probe without regular plugins/themes (exposed for CloneStagingController).
+	 *
+	 * @return true|\WP_Error
+	 */
+	public function checkStagingBootstrap() {
+		return $this->check_bootstrap( $this->getStagingDir(), false );
 	}
 
 	/**
@@ -633,19 +679,27 @@ class Staging {
 	/**
 	 * Build a content-copy controller for a validated copy type.
 	 *
-	 * @param string $type Copy type.
+	 * @param string $type Copy type (`deploy_files`, `create`, or `clone`).
 	 *
-	 * @return ContentCopyController|\WP_Error
+	 * @return ContentCopyController|CreateStagingController|CloneStagingController|\WP_Error
 	 */
 	protected function getContentCopyController( $type ) {
-		if ( 'deploy_files' !== $type ) {
-			return new \WP_Error(
-				'invalid_copy_type',
-				__( 'Unsupported content copy type.', 'wp-module-staging' )
-			);
+		if ( 'deploy_files' === $type ) {
+			return new ContentCopyController( $this );
 		}
 
-		return new ContentCopyController( $this );
+		if ( 'create' === $type ) {
+			return new CreateStagingController( $this );
+		}
+
+		if ( 'clone' === $type ) {
+			return new CloneStagingController( $this );
+		}
+
+		return new \WP_Error(
+			'invalid_copy_type',
+			__( 'Unsupported content copy type.', 'wp-module-staging' )
+		);
 	}
 
 	/**
@@ -677,6 +731,78 @@ class Staging {
 		 * colon-delimited lock value, and the script refuses the verb outright without one, which
 		 * would surface as an opaque failure mid-deploy.
 		 */
+		$lock = new StagingCommandLock( $this->getProductionDir() );
+		if ( ! $lock->isValidToken( $lock_token ) ) {
+			return new \WP_Error(
+				'invalid_lock_token',
+				__( 'Missing or invalid staging lock token.', 'wp-module-staging' )
+			);
+		}
+
+		return $this->runCommand( $verb, array( $lock_token ) );
+	}
+
+	/**
+	 * Run a single stepped-create bash verb through the normal command path.
+	 *
+	 * Exposed so CreateStagingController can invoke `create_staging_setup`, `create_staging_db`,
+	 * `create_staging_finalize`, and `create_staging_cleanup` while keeping runCommand's token
+	 * handshake, cache resync, NFD_STAGING_ENV, and shell-escaping.
+	 *
+	 * @param string $verb       One of `create_staging_setup`, `create_staging_db`,
+	 *                           `create_staging_finalize`, `create_staging_cleanup`.
+	 * @param string $lock_token The job's staging-lock token.
+	 *
+	 * @return array|\WP_Error
+	 */
+	public function runCreateStagingVerb( $verb, $lock_token = '' ) {
+		$allowed = array(
+			'create_staging_setup',
+			'create_staging_db',
+			'create_staging_finalize',
+			'create_staging_cleanup',
+		);
+		if ( ! in_array( $verb, $allowed, true ) ) {
+			return new \WP_Error(
+				'invalid_command',
+				__( 'Invalid staging CLI command.', 'wp-module-staging' )
+			);
+		}
+
+		$lock = new StagingCommandLock( $this->getProductionDir() );
+		if ( ! $lock->isValidToken( $lock_token ) ) {
+			return new \WP_Error(
+				'invalid_lock_token',
+				__( 'Missing or invalid staging lock token.', 'wp-module-staging' )
+			);
+		}
+
+		return $this->runCommand( $verb, array( $lock_token ) );
+	}
+
+	/**
+	 * Run a single stepped-clone bash verb through the normal command path.
+	 *
+	 * @param string $verb       One of `clone_staging_setup`, `clone_staging_db`,
+	 *                           `clone_staging_finalize`, `clone_staging_cleanup`.
+	 * @param string $lock_token The job's staging-lock token.
+	 *
+	 * @return array|\WP_Error
+	 */
+	public function runCloneStagingVerb( $verb, $lock_token = '' ) {
+		$allowed = array(
+			'clone_staging_setup',
+			'clone_staging_db',
+			'clone_staging_finalize',
+			'clone_staging_cleanup',
+		);
+		if ( ! in_array( $verb, $allowed, true ) ) {
+			return new \WP_Error(
+				'invalid_command',
+				__( 'Invalid staging CLI command.', 'wp-module-staging' )
+			);
+		}
+
 		$lock = new StagingCommandLock( $this->getProductionDir() );
 		if ( ! $lock->isValidToken( $lock_token ) ) {
 			return new \WP_Error(
@@ -723,19 +849,31 @@ class Staging {
 	}
 
 	/**
-	 * Cron callback: advance an in-progress content copy and reschedule until it finishes.
+	 * Cron callback: advance an in-progress stepped copy (deploy, create, or clone) and reschedule until done.
 	 *
 	 * @return void
 	 */
 	public function runContentCopyCron() {
-		$controller = new ContentCopyController( $this );
-		if ( ! $controller->isInProgress() ) {
-			// No job, or it already finished; nothing to reschedule.
+		$deploy_controller = new ContentCopyController( $this );
+		if ( $deploy_controller->isInProgress() ) {
+			$result = $deploy_controller->advance();
+			$this->maybeScheduleContentCopyCron( $result );
 			return;
 		}
 
-		$result = $controller->advance();
-		$this->maybeScheduleContentCopyCron( $result );
+		$create_controller = new CreateStagingController( $this );
+		if ( $create_controller->isInProgress() ) {
+			$result = $create_controller->advance();
+			$this->maybeScheduleContentCopyCron( $result );
+			return;
+		}
+
+		$clone_controller = new CloneStagingController( $this );
+		if ( $clone_controller->isInProgress() ) {
+			$result = $clone_controller->advance();
+			$this->maybeScheduleContentCopyCron( $result );
+			return;
+		}
 	}
 
 	/**
@@ -1615,8 +1753,16 @@ class Staging {
 
 		$allowedCommands = array(
 			'clone'                   => true,
+			'clone_staging_setup'     => true,
+			'clone_staging_db'        => true,
+			'clone_staging_finalize'  => true,
+			'clone_staging_cleanup'   => true,
 			'compat_check'            => true,
 			'create'                  => true,
+			'create_staging_setup'    => true,
+			'create_staging_db'       => true,
+			'create_staging_finalize' => true,
+			'create_staging_cleanup'  => true,
 			'deploy_db'               => true,
 			'deploy_files'            => true,
 			'deploy_files_db'         => true,
@@ -1645,8 +1791,8 @@ class Staging {
 		 * finalized over production. Refuse every command except the copy's OWN bounded bookend verbs
 		 * (which are how the in-progress job makes progress) until it finishes. Fail closed.
 		 */
-		$stepped_copy_verbs = array( 'deploy_content_setup', 'deploy_content_core', 'deploy_content_finalize' );
-		if ( ! in_array( $command_name, $stepped_copy_verbs, true ) ) {
+		$deploy_stepped_verbs = array( 'deploy_content_setup', 'deploy_content_core', 'deploy_content_finalize' );
+		if ( ! in_array( $command_name, $deploy_stepped_verbs, true ) ) {
 			$content_copy = new ContentCopyController( $this );
 			if ( $content_copy->isInProgress() ) {
 				return new \WP_Error(
@@ -1656,22 +1802,56 @@ class Staging {
 			}
 		}
 
+		$create_stepped_verbs = array( 'create_staging_setup', 'create_staging_db', 'create_staging_finalize', 'create_staging_cleanup' );
+		if ( ! in_array( $command_name, $create_stepped_verbs, true ) ) {
+			$create_copy = new CreateStagingController( $this );
+			if ( $create_copy->isInProgress() ) {
+				return new \WP_Error(
+					'content_copy_in_progress',
+					__( 'A staging site creation is already in progress. Wait for it to finish before running another staging operation.', 'wp-module-staging' )
+				);
+			}
+		}
+
+		$clone_stepped_verbs = array( 'clone_staging_setup', 'clone_staging_db', 'clone_staging_finalize', 'clone_staging_cleanup' );
+		if ( ! in_array( $command_name, $clone_stepped_verbs, true ) ) {
+			$clone_copy = new CloneStagingController( $this );
+			if ( $clone_copy->isInProgress() ) {
+				return new \WP_Error(
+					'content_copy_in_progress',
+					__( 'A clone to staging is already in progress. Wait for it to finish before running another staging operation.', 'wp-module-staging' )
+				);
+			}
+		}
+
 		$config = $this->getConfig();
 
-		// If config is empty, then we are creating a staging environment.
-		if ( empty( $config ) || 'create' === $command_name ) {
+		// If config is empty, then we are creating a staging environment (skip persisting on cleanup).
+		if ( 'create_staging_cleanup' === $command_name && empty( $config ) ) {
+			$config = array(
+				'creation_date'  => gmdate( 'M j, Y' ),
+				'production_dir' => $this->getProductionDir(),
+				'production_url' => get_option( 'siteurl' ),
+				'staging_dir'    => '',
+				'staging_url'    => '',
+			);
+		} elseif ( empty( $config ) || 'create' === $command_name || 'create_staging_setup' === $command_name ) {
 
-			$uniqueId = wp_rand( 1000, 9999 );
+			$uniqueId       = wp_rand( 1000, 9999 );
+			$production_dir = 'create_staging_setup' === $command_name
+				? trailingslashit( $this->getProductionDir() )
+				: ABSPATH;
 
 			$config = array(
 				'creation_date'  => gmdate( 'M j, Y' ),
-				'production_dir' => ABSPATH,
+				'production_dir' => $production_dir,
 				'production_url' => get_option( 'siteurl' ),
-				'staging_dir'    => ABSPATH . 'staging/' . $uniqueId,
+				'staging_dir'    => $production_dir . 'staging/' . $uniqueId,
 				'staging_url'    => get_option( 'siteurl' ) . '/staging/' . $uniqueId,
 			);
 
 			update_option( 'staging_config', $config );
+			$this->getConfig( false );
 
 		}
 
