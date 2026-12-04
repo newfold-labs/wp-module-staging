@@ -12,11 +12,13 @@ const {
 	clone,
 	cloneConfirm,
 	cloneDescription,
-	cloneStagingSite
+	cloneStagingSite,
+	cloningStagingSite,
 } = getProductionSiteText();
 
 const ProductionSite = ({
 		hasStaging,
+		cloneInProgress,
 		isProduction,
 		productionUrl,
 		switchToMe,
@@ -27,6 +29,7 @@ const ProductionSite = ({
 	return (
 		<Container.SettingsField
 			title={title}
+			description={ hasStaging && cloneInProgress ? cloningStagingSite : undefined }
 			className="newfold-staging-production-site-container"
 		>
 			<Radio
@@ -45,7 +48,7 @@ const ProductionSite = ({
 					<Button
 						variant="secondary"
 						id="staging-clone-button"
-						disabled={isProduction ? false : true}
+						disabled={ ! isProduction || Boolean( cloneInProgress ) }
 						onClick={() => {
 							setModal(
 								cloneConfirm,

@@ -49,6 +49,13 @@ class CopyCheckpoint {
 	private $state;
 
 	/**
+	 * Last filesystem/encoding error captured by save(), if any.
+	 *
+	 * @var string
+	 */
+	private $last_error = '';
+
+	/**
 	 * Construct a checkpoint bound to a cursor file path.
 	 *
 	 * @param string $path Absolute path to the cursor JSON file.
@@ -182,29 +189,61 @@ class CopyCheckpoint {
 	}
 
 	/**
+	 * Last error reason captured by save(), or empty string if the last save succeeded.
+	 *
+	 * @return string
+	 */
+	public function getLastError() {
+		return (string) $this->last_error;
+	}
+
+	/**
 	 * Persist the cursor atomically (temp file + rename), so a crash mid-write cannot leave a
 	 * truncated cursor that would be unreadable on resume.
 	 *
 	 * @return bool
 	 */
 	public function save() {
-		$dir = dirname( $this->path );
-		if ( ! is_dir( $dir ) && ! mkdir( $dir, 0700, true ) && ! is_dir( $dir ) ) {
-			return false;
+		$this->last_error = '';
+		$dir              = dirname( $this->path );
+		if ( ! is_dir( $dir ) ) {
+			error_clear_last();
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+			if ( ! @mkdir( $dir, 0700, true ) && ! is_dir( $dir ) ) {
+				$err              = error_get_last();
+				$this->last_error = isset( $err['message'] ) ? (string) $err['message'] : 'mkdir failed';
+				return false;
+			}
 		}
 		$json = wp_json_encode( self::encodePaths( $this->state ) );
 		if ( false === $json ) {
+			$this->last_error = function_exists( 'json_last_error_msg' ) ? (string) json_last_error_msg() : 'json encode failed';
 			return false;
 		}
-		$tmp     = $this->path . '.tmp-' . getmypid();
-		$written = file_put_contents( $tmp, $json, LOCK_EX );
+		$tmp = $this->path . '.tmp-' . getmypid();
+		error_clear_last();
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		$written = @file_put_contents( $tmp, $json, LOCK_EX );
 		// A short write (full disk / over quota) must NOT be promoted: a truncated cursor would be
 		// unreadable on resume, and the engine would then restart and potentially mis-count as done.
 		if ( false === $written || $written < strlen( $json ) ) {
+			$err = error_get_last();
+			if ( false === $written ) {
+				$this->last_error = isset( $err['message'] ) ? (string) $err['message'] : 'file_put_contents failed';
+			} else {
+				$detail           = isset( $err['message'] ) ? '; ' . $err['message'] : '';
+				$this->last_error = sprintf( 'short write (%d/%d bytes)%s', $written, strlen( $json ), $detail );
+			}
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.unlink_unlink
 			@unlink( $tmp );
 			return false;
 		}
-		if ( ! rename( $tmp, $this->path ) ) {
+		error_clear_last();
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.rename_rename
+		if ( ! @rename( $tmp, $this->path ) ) {
+			$err              = error_get_last();
+			$this->last_error = isset( $err['message'] ) ? (string) $err['message'] : 'rename failed';
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.unlink_unlink
 			@unlink( $tmp );
 			return false;
 		}
