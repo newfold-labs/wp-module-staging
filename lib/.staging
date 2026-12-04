@@ -4375,7 +4375,12 @@ deploy_db() {
       RESTORED=1
     fi
     rm -f "$STAGING_DIR/.export-sql"
-    error 'Unable to import database'
+    trap - EXIT
+    if [ $rc -ne 0 ]; then
+      resync_cached_options
+      error 'Unable to import database'
+    fi
+    cleanup
   }
   trap _on_exit EXIT
 
@@ -4390,12 +4395,15 @@ deploy_db() {
       log "DEBUG" "deploy_db" "Rollback already performed, skipping."
     fi
     rm -f "$STAGING_DIR/.export-sql"
+    # Restore global cleanup trap before error() calls exit 1, so _on_exit does not fire on a
+    # handled failure and overwrite the real error with a duplicate "Unable to import database".
+    trap cleanup EXIT
     error "$msg"
   }
 
   # 1. Backup database production site
   #
-  # This archive is a complete dump of the production database. PRODUCTION_DIR is the document
+  # This archive is a full dump of the production tables. PRODUCTION_DIR is the document
   # root, so it used to be downloadable at /.db_backup_before_deploy_<epoch>.sql.gz -- a name that
   # is guessable to the second, and the file is only removed on the success path, so a failed
   # deploy left it there. Write it under nfd-private instead, which log() gives a deny-all
@@ -4407,10 +4415,49 @@ deploy_db() {
     RESTORED=1
     fail_and_exit "Unable to create the production backup file; aborting before any change to production."
   fi
-  set -o pipefail
-  wp db export - --path="$PRODUCTION_DIR" --skip-themes --skip-plugins --quiet | gzip > "$COMPRESSED_BACKUP"
-  BACKUP_STATUS=$?
-  set +o pipefail
+  # Prefer mysqldump/mariadb-dump directly with --skip-lock-tables --no-tablespaces (matching
+  # dump_schema_only): `wp db export` omits those flags, which causes mysqldump to exit non-zero
+  # on shared hosts without PROCESS or LOCK TABLES privileges (fatal under pipefail), and dumps
+  # the entire shared database including staging tables. Scope to production tables when known.
+  local backup_bin backup_dfile backup_charset backup_err backup_tables
+  backup_err=$(mktemp 2>/dev/null)
+  backup_bin=$(_nfd_dump_bin)
+  backup_tables="${PRODUCTION_TABLES:-}"
+  if [ -z "$backup_tables" ]; then
+    backup_tables=$(wp db tables --all-tables-with-prefix --format=csv --path="$PRODUCTION_DIR" --skip-themes --skip-plugins --quiet 2>/dev/null)
+  fi
+  if [ -n "$backup_bin" ]; then
+    backup_charset=$(resolve_db_charset "$PRODUCTION_DIR")
+    backup_dfile=$(_nfd_mysql_defaults_file)
+    if [ -z "$backup_dfile" ]; then
+      log "ERROR" "deploy_db" "Unable to create DB defaults file for production backup."
+      rm -f "$backup_err" "$COMPRESSED_BACKUP"
+      RESTORED=1
+      fail_and_exit "Production backup failed or is unreadable; aborting before any change to production."
+    fi
+    local -a backup_tbls=()
+    if [ -n "$backup_tables" ]; then
+      IFS=',' read -r -a backup_tbls <<< "$backup_tables"
+    fi
+    set -o pipefail
+    if [ "${#backup_tbls[@]}" -gt 0 ]; then
+      "$backup_bin" --defaults-extra-file="$backup_dfile" --add-drop-table \
+        --skip-lock-tables --no-tablespaces --default-character-set="$backup_charset" \
+        "$DB_NAME" "${backup_tbls[@]}" 2>"$backup_err" | gzip 2>>"$backup_err" > "$COMPRESSED_BACKUP"
+    else
+      "$backup_bin" --defaults-extra-file="$backup_dfile" --add-drop-table \
+        --skip-lock-tables --no-tablespaces --default-character-set="$backup_charset" \
+        "$DB_NAME" 2>"$backup_err" | gzip 2>>"$backup_err" > "$COMPRESSED_BACKUP"
+    fi
+    BACKUP_STATUS=$?
+    set +o pipefail
+    rm -f "$backup_dfile"
+  else
+    set -o pipefail
+    wp db export - --path="$PRODUCTION_DIR" --skip-themes --skip-plugins --quiet 2>"$backup_err" | gzip 2>>"$backup_err" > "$COMPRESSED_BACKUP"
+    BACKUP_STATUS=$?
+    set +o pipefail
+  fi
   # Only gzip's exit status was checked before, and gzip succeeds on empty input: a failed export
   # produced a well-formed empty archive, and production was dropped a few lines below with
   # nothing to roll back to. Check the whole pipeline, that the archive is intact, and that it
@@ -4420,17 +4467,27 @@ deploy_db() {
   # Require an actual table in the archive, not just bytes: mysqldump writes ~50 bytes of header
   # before anything else, so a dump that produced no tables at all still decompressed to something.
   # head bounds the work on a large dump.
+  BACKUP_SIZE=0
+  [ -f "$COMPRESSED_BACKUP" ] && BACKUP_SIZE=$(wc -c < "$COMPRESSED_BACKUP" 2>/dev/null | tr -d '[:space:]')
+  BACKUP_GZIP_OK=0
+  gzip -t "$COMPRESSED_BACKUP" 2>/dev/null && BACKUP_GZIP_OK=1
   BACKUP_HEAD_BYTES=0
-  if gzip -dc "$COMPRESSED_BACKUP" 2>/dev/null | head -c 65536 | grep -q "CREATE TABLE"; then
+  if [ "$BACKUP_GZIP_OK" -eq 1 ] && gzip -dc "$COMPRESSED_BACKUP" 2>/dev/null | head -c 65536 | grep -q "CREATE TABLE"; then
     BACKUP_HEAD_BYTES=1
   fi
-  if [ $BACKUP_STATUS -ne 0 ] || [ ! -s "$COMPRESSED_BACKUP" ] || ! gzip -t "$COMPRESSED_BACKUP" 2>/dev/null \
+  if [ $BACKUP_STATUS -ne 0 ] || [ ! -s "$COMPRESSED_BACKUP" ] || [ "$BACKUP_GZIP_OK" -ne 1 ] \
      || [ "${BACKUP_HEAD_BYTES:-0}" -lt 1 ]; then
-    rm -f "$COMPRESSED_BACKUP"
+    local backup_err_msg=""
+    if [ -n "$backup_err" ] && [ -s "$backup_err" ]; then
+      backup_err_msg=$(head -c 1024 "$backup_err" 2>/dev/null | tr '\r\n' '  ')
+    fi
+    log "ERROR" "deploy_db" "Production backup verification failed (status=$BACKUP_STATUS, size=${BACKUP_SIZE:-0}, gzip_ok=$BACKUP_GZIP_OK, has_table=${BACKUP_HEAD_BYTES:-0}${backup_err_msg:+, stderr=$backup_err_msg})"
+    rm -f "$backup_err" "$COMPRESSED_BACKUP"
     RESTORED=1
     fail_and_exit "Production backup failed or is unreadable; aborting before any change to production."
   fi
-  log "INFO" "deploy_db" "Production backup written ($(wc -c < "$COMPRESSED_BACKUP") bytes)."
+  rm -f "$backup_err"
+  log "INFO" "deploy_db" "Production backup written (${BACKUP_SIZE:-0} bytes)."
 
   # 2. Drop views/tables (best effort)
   log "INFO" "deploy_db" "Dropping existing views and tables in production (best-effort)"
