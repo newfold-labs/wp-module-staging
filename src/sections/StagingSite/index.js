@@ -11,6 +11,7 @@ import { useState } from '@wordpress/element';
 const {
     title,
     noStagingSite,
+    creatingStagingSite,
     createStagingSite,
     deleteStagingSite,
     deleteDescription
@@ -20,6 +21,8 @@ const StagingSite = ( {
     getAppText,
     isProduction,
     hasStaging,
+    createInProgress,
+    cloneInProgress,
     createMe,
     deleteMe,
     deployMe,
@@ -50,15 +53,18 @@ const StagingSite = ( {
     return (
         <Container.SettingsField
             title={title}
-            description={!hasStaging ? noStagingSite :
+            description={!hasStaging ? ( createInProgress ? creatingStagingSite : noStagingSite ) :
                 <Radio
                     checked={isProduction !== true}
+                    disabled={ Boolean( cloneInProgress ) }
                     label={isProduction ? notCurrentlyEditing : currentlyEditing }
                     id="newfold-staging-toggle"
                     name="newfold-staging-selector"
                     value="staging"
                     onChange={() => {
-                        switchToMe();
+                        if ( ! cloneInProgress ) {
+                            switchToMe();
+                        }
                     }}
                 />
             }
@@ -69,6 +75,7 @@ const StagingSite = ( {
                         <Button
                             variant="secondary"
                             id="staging-create-button"
+                            disabled={ Boolean( createInProgress ) }
                             onClick={() => {
                                 createMe()
                             }}>
@@ -127,7 +134,7 @@ const StagingSite = ( {
                             </Button>
 
                             <Button
-                                disabled={isProduction ? false : true }
+                                disabled={ isProduction ? Boolean( cloneInProgress ) : true }
                                 variant="error"
                                 id="staging-delete-button"
                                 title={deleteStagingSite}

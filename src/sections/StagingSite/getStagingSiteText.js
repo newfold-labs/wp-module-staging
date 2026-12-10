@@ -6,6 +6,10 @@ const getStagingSiteText = () => ( {
         "You don't have a staging site yet.",
         'wp-module-staging'
     ),
+    creatingStagingSite: __(
+        'A staging site is currently being created in the background. Please refresh shortly to check its status.',
+        'wp-module-staging'
+    ),
     createStagingSite: __(
         'Create staging site',
         'wp-module-staging'

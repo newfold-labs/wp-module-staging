@@ -72,10 +72,14 @@ most of them, are unaffected.
 
 ## Where deploy_db writes its backup
 
-`deploy_db` dumps production before it changes anything. That archive is the whole database, so it
-is written under `nfd-private/` (which carries a deny-all `.htaccess`) with a random name and `0600`
+`deploy_db` dumps production before it changes anything. It prefers `mysqldump`/`mariadb-dump`
+directly with `--add-drop-table --skip-lock-tables --no-tablespaces` scoped to the production
+tables (falling back to `wp db export -` only when neither dump binary is on `PATH`), so shared
+hosts without `PROCESS` or `LOCK TABLES` grants do not fail the backup. The compressed archive is
+written under `nfd-private/` (which carries a deny-all `.htaccess`) with a random name and `0600`
 permissions, never into the document root. It is removed once the deploy succeeds, and the deploy
-aborts before touching production if the archive is missing, truncated, or does not decompress.
+aborts before touching production — logging the dump exit status, archive checks, and captured
+stderr — if the archive is missing, truncated, or does not contain a `CREATE TABLE`.
 
 ## Consistency
 

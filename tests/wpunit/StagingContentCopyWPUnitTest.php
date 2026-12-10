@@ -20,6 +20,7 @@ require_once __DIR__ . '/StagingCommandLockProbeStub.php';
  * intercepts them), and the shared deploy-result file surfaces completion through the legacy status
  * path. The finalize verb is asserted to run only AFTER the copy has produced the `-new` tree.
  *
+ * @covers \NewfoldLabs\WP\Module\Staging\Copy\AbstractSteppedCopyController
  * @covers \NewfoldLabs\WP\Module\Staging\Copy\ContentCopyController
  * @covers \NewfoldLabs\WP\Module\Staging\Staging
  */
