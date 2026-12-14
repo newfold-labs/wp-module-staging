@@ -1,16 +1,16 @@
 msgid ""
 msgstr ""
+"Content-Transfer-Encoding: 8bit\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: es_ES\n"
+"Language-Team: Spanish\n"
+"Last-Translator: \n"
+"MIME-Version: 1.0\n"
+"PO-Revision-Date: 2026-12-14T16:36:20+00:00\n"
+"POT-Creation-Date: 2025-02-19T11:37:53+00:00\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
 "Project-Id-Version: newfold-labswp-module-staging\n"
 "Report-Msgid-Bugs-To: \n"
-"Last-Translator: \n"
-"Language-Team: Spanish\n"
-"MIME-Version: 1.0\n"
-"Content-Type: text/plain; charset=UTF-8\n"
-"Content-Transfer-Encoding: 8bit\n"
-"POT-Creation-Date: 2025-02-19T11:37:53+00:00\n"
-"PO-Revision-Date: 2026-11-13T05:08:52+00:00\n"
-"Language: es_ES\n"
-"Plural-Forms: nplurals=2; plural=(n != 1);\n"
 "X-Crowdin-File: wp-module-staging.pot\n"
 "X-Crowdin-File-ID: 8\n"
 "X-Crowdin-Language: es-ES\n"
@@ -19,214 +19,311 @@ msgstr ""
 "X-Domain: wp-module-staging\n"
 "X-Generator: Poedit 3.6\n"
 
-#: includes/Copy/ContentCopyController.php:239
+#: includes/Copy/CloneStagingController.php:90
+msgid "Could not create the clone copy job directory."
+msgstr ""
+
+#: includes/Copy/CloneStagingController.php:97
+msgid "Could not open the clone copy lock."
+msgstr ""
+
+#: includes/Copy/CloneStagingController.php:104
+msgid "Cloning to staging timed out. Start it again."
+msgstr ""
+
+#: includes/Copy/CloneStagingController.php:111
+msgid "Cloning to staging lost its lock to another staging operation and was stopped. Start it again."
+msgstr ""
+
+#: includes/Copy/CloneStagingController.php:234
+#: includes/Staging.php:555
+msgid "Cloning can only be done from the production environment."
+msgstr "La clonación sólo puede hacerse desde el entorno de producción."
+
+#: includes/Copy/CloneStagingController.php:241
+msgid "Staging environment does not exist!"
+msgstr ""
+
+#: includes/Copy/CloneStagingController.php:275
+msgid "Clone setup failed."
+msgstr ""
+
+#: includes/Copy/CloneStagingController.php:316
+#: includes/Copy/CreateStagingController.php:354
+msgid "Copying content files to staging failed."
+msgstr ""
+
+#: includes/Copy/CloneStagingController.php:371
+msgid "Cloning the database to staging failed."
+msgstr ""
+
+#: includes/Copy/CloneStagingController.php:433
+msgid "Finalizing the staging clone failed."
+msgstr ""
+
+#: includes/Copy/CloneStagingController.php:494
+#: includes/Copy/CloneStagingController.php:560
+msgid "Website cloned successfully."
+msgstr ""
+
+#: includes/Copy/ContentCopyController.php:105
 msgid "Could not create the content copy job directory."
 msgstr "No se pudo crear el directorio de tareas de copia de contenido."
 
-#: includes/Copy/ContentCopyController.php:249
+#: includes/Copy/ContentCopyController.php:112
 msgid "Could not open the content copy lock."
 msgstr "No se pude abrir el bloqueo de copia de contenido."
 
-#: includes/Copy/ContentCopyController.php:267
+#: includes/Copy/ContentCopyController.php:119
 msgid "The deploy was abandoned and timed out. Start it again."
 msgstr "El despliegue fue abandonado y con tiempo de expiración. Empieza de nuevo."
 
-#: includes/Copy/ContentCopyController.php:438
-msgid "Content deploy setup failed."
-msgstr "La configuración del despliegue de contenido falló."
-
-#: includes/Copy/ContentCopyController.php:492
+#: includes/Copy/ContentCopyController.php:126
 msgid "The deploy lost its lock to another staging operation and was stopped before changing production. Start the deploy again."
 msgstr "El despliegue perdió su bloqueo ante otra operación de preparación y fue detenido antes de cambiar la producción. Iniciar el despliegue de nuevo."
 
-#: includes/Copy/ContentCopyController.php:519
+#: includes/Copy/ContentCopyController.php:208
+msgid "Content deploy setup failed."
+msgstr "La configuración del despliegue de contenido falló."
+
+#: includes/Copy/ContentCopyController.php:257
 msgid "Copying content files failed."
 msgstr "Falló copiar archivos de contenido."
 
-#: includes/Copy/ContentCopyController.php:555
+#: includes/Copy/ContentCopyController.php:298
 msgid "Preparing the WordPress core for deploy failed."
 msgstr "Preparar el núcleo de WordPress para el despliegue falló."
 
-#: includes/Copy/ContentCopyController.php:621
+#: includes/Copy/ContentCopyController.php:346
 msgid "Finalizing the content deploy failed."
 msgstr "Finalizar el despliegue del contenido falló."
 
-#: includes/Copy/ContentCopyController.php:813
-#: includes/Staging.php:1090
-#: includes/Staging.php:1108
-#: includes/Staging.php:1137
-#: includes/Staging.php:1166
-#: includes/Staging.php:1778
-#: includes/Staging.php:1789
+#: includes/Copy/ContentCopyController.php:451
+#: includes/Staging.php:1239
+#: includes/Staging.php:1257
+#: includes/Staging.php:1286
+#: includes/Staging.php:1315
+#: includes/Staging.php:1986
+#: includes/Staging.php:1997
 msgid "Deployment in progress. This may take several minutes."
 msgstr "Despliegue en curso. Esto puede tardar varios minutos."
 
-#: includes/Copy/ContentCopyController.php:832
-#: includes/Staging.php:1045
+#: includes/Copy/ContentCopyController.php:470
+#: includes/Staging.php:1194
 msgid "Files deployed successfully."
 msgstr "Los archivos se desplegaron con éxito."
 
-#: includes/Copy/CopyEngine.php:115
+#: includes/Copy/CopyEngine.php:118
 msgid "Could not create the copy job directory."
 msgstr "No se pudo crear el directorio de tareas de copia."
 
-#: includes/Copy/CopyEngine.php:121
+#: includes/Copy/CopyEngine.php:127
 msgid "Could not open the copy lock."
 msgstr "No se pudo abrir el bloqueo de copia."
 
-#: includes/Copy/CopyEngine.php:166
-#: includes/Copy/CopyEngine.php:192
-#: includes/Copy/CopyEngine.php:206
+#: includes/Copy/CopyEngine.php:172
+#: includes/Copy/CopyEngine.php:200
+#: includes/Copy/CopyEngine.php:214
 msgid "Could not write the copy cursor."
 msgstr "No pude escribir el cursor de copia."
 
-#: includes/Copy/CopyEngine.php:169
+#: includes/Copy/CopyEngine.php:177
 msgid "Could not create the copy manifest."
 msgstr "No se pudo crear el manifiesto de copias."
 
-#: includes/Copy/CopyEngine.php:179
+#: includes/Copy/CopyEngine.php:187
 msgid "Could not enumerate the files to copy."
 msgstr "No se pudo enumerar los archivos para copiar."
 
-#: includes/Copy/CopyEngine.php:200
+#: includes/Copy/CopyEngine.php:208
 msgid "Copy manifest is incomplete; cannot continue."
 msgstr "El manifiesto de copia está incompleto; no se puede continuar."
 
-#: includes/Copy/CopyEngine.php:225
+#: includes/Copy/CopyEngine.php:233
 msgid "Could not read the copy manifest."
 msgstr "No pude leer el manifiesto de copias."
 
-#: includes/Copy/CopyEngine.php:252
+#: includes/Copy/CopyEngine.php:260
 msgid "Could not read the whole copy manifest; cannot continue safely."
 msgstr "No pude leer todo el manifiesto de copias; no puede continuar con seguridad."
 
-#: includes/Copy/CopyEngine.php:271
+#: includes/Copy/CopyEngine.php:279
 msgid "The copy manifest is corrupt; cannot continue safely."
 msgstr "El manifiesto de copia está corrupto; no puede continuar de forma segura."
 
 #. translators: %s: file path.
-#: includes/Copy/CopyEngine.php:326
+#: includes/Copy/CopyEngine.php:335
 #, php-format
 msgid "Failed to copy %s after repeated attempts."
 msgstr "No se pudo copiar los porcentajes tras intentos repetidos."
 
-#: includes/Staging.php:498
-msgid "Cloning can only be done from the production environment."
-msgstr "La clonación sólo puede hacerse desde el entorno de producción."
+#: includes/Copy/CreateStagingController.php:90
+msgid "Could not create the staging copy job directory."
+msgstr ""
 
-#: includes/Staging.php:539
+#: includes/Copy/CreateStagingController.php:97
+msgid "Could not open the staging copy lock."
+msgstr ""
+
+#: includes/Copy/CreateStagingController.php:104
+msgid "Creating the staging site timed out. Start it again."
+msgstr ""
+
+#: includes/Copy/CreateStagingController.php:111
+msgid "Staging creation lost its lock to another staging operation and was stopped. Start it again."
+msgstr ""
+
+#: includes/Copy/CreateStagingController.php:259
+msgid "Staging can only be created from the production environment."
+msgstr ""
+
+#: includes/Copy/CreateStagingController.php:269
+#: includes/Staging.php:596
 msgid "Staging environment already exists!"
 msgstr "¡El entorno de preproducción ya existe!"
 
-#: includes/Staging.php:644
+#: includes/Copy/CreateStagingController.php:298
+msgid "Staging setup failed."
+msgstr ""
+
+#: includes/Copy/CreateStagingController.php:323
+msgid "Staging directory was not created during setup."
+msgstr ""
+
+#: includes/Copy/CreateStagingController.php:410
+msgid "Copying the staging database failed."
+msgstr ""
+
+#: includes/Copy/CreateStagingController.php:473
+msgid "Finalizing the staging site failed."
+msgstr ""
+
+#: includes/Copy/CreateStagingController.php:534
+#: includes/Copy/CreateStagingController.php:602
+msgid "Staging website created successfully."
+msgstr ""
+
+#: includes/Staging.php:712
 msgid "Unsupported content copy type."
 msgstr "Tipo de texto de contenido no soportado."
 
-#: includes/Staging.php:671
-#: includes/Staging.php:1635
+#: includes/Staging.php:736
+#: includes/Staging.php:779
+#: includes/Staging.php:813
+#: includes/Staging.php:1792
 msgid "Invalid staging CLI command."
 msgstr "Comando CLI de preproducción inválido."
 
-#: includes/Staging.php:684
+#: includes/Staging.php:749
+#: includes/Staging.php:787
+#: includes/Staging.php:821
 msgid "Missing or invalid staging lock token."
 msgstr "Token de bloqueo de staging faltante o inválido."
 
-#: includes/Staging.php:839
+#: includes/Staging.php:988
 msgid "Unable to create the deployment lock directory."
 msgstr "No se puede crear el directorio de bloqueo de despliegue."
 
-#: includes/Staging.php:847
+#: includes/Staging.php:996
 msgid "Unable to open the deployment lock file."
 msgstr "No se puede abrir el archivo de bloqueo de despliegue."
 
-#: includes/Staging.php:1004
+#: includes/Staging.php:1153
 msgid "Deployment failed. Check the staging log for details."
 msgstr "Despliegue fallido. Consulta el registro de etapas para más detalles."
 
-#: includes/Staging.php:1046
+#: includes/Staging.php:1195
 msgid "Database deployed successfully."
 msgstr "La base de datos se desplegó con éxito."
 
-#: includes/Staging.php:1047
+#: includes/Staging.php:1196
 msgid "Files and Database deployed successfully."
 msgstr "Archivos y base de datos desplegados con éxito."
 
-#: includes/Staging.php:1050
+#: includes/Staging.php:1199
 msgid "Deployment completed successfully."
 msgstr "Despliegue completado con éxito."
 
-#: includes/Staging.php:1099
+#: includes/Staging.php:1248
 msgid "The deployment stopped before it completed. Please try again."
 msgstr "El despliegue se detuvo antes de completarse. Por favor, inténtalo de nuevo."
 
-#: includes/Staging.php:1208
+#: includes/Staging.php:1357
 msgid "Unable to start the deployment process."
 msgstr "No se puede iniciar el proceso de despliegue."
 
-#: includes/Staging.php:1453
+#: includes/Staging.php:1602
 msgid "The deployment is still running. Please wait and check again shortly."
 msgstr "El despliegue sigue en marcha. Por favor, esperad y volváis a comprobar en breve."
 
-#: includes/Staging.php:1458
+#: includes/Staging.php:1607
 msgid "Something gone wrong, please get in touch with our support."
 msgstr "Si algo ha salido mal, por favor ponte en contacto con nuestro soporte."
 
-#: includes/Staging.php:1468
+#: includes/Staging.php:1617
 msgid "The staging operation did not complete, please get in touch with our support."
 msgstr "La operación de preparación no se completó, por favor ponte en contacto con nuestro soporte."
 
-#: includes/Staging.php:1492
+#: includes/Staging.php:1641
 msgid "You must switch to the production environment before destroying staging."
 msgstr "Debes cambiar al entorno de producción antes de destruir la preproducción."
 
-#: includes/Staging.php:1514
+#: includes/Staging.php:1663
 msgid "Switch to an environment you are already in, you cannot."
 msgstr "Cambiar a un entorno en el que ya está, no puede."
 
-#: includes/Staging.php:1654
+#: includes/Staging.php:1811
 msgid "A content deploy is already in progress. Wait for it to finish before running another staging operation."
 msgstr "Ya está en marcha un despliegue de contenido. Espera a que termine antes de ejecutar otra operación de preparación."
 
+#: includes/Staging.php:1822
+msgid "A staging site creation is already in progress. Wait for it to finish before running another staging operation."
+msgstr ""
+
+#: includes/Staging.php:1833
+msgid "A clone to staging is already in progress. Wait for it to finish before running another staging operation."
+msgstr ""
+
 #. translators: Invalid character that was entered
-#: includes/Staging.php:1724
+#: includes/Staging.php:1932
 #, php-format
 msgid "Invalid character (%s) in command."
 msgstr "Carácter inválido (%s) en el comando."
 
-#: includes/Staging.php:1733
+#: includes/Staging.php:1941
 msgid "Unable to execute script (disabled_function)."
 msgstr "No se puede ejecutar el script (disabled_function)."
 
-#: includes/Staging.php:1746
+#: includes/Staging.php:1954
 msgid "Filesystem credentials required."
 msgstr "Se requieren credenciales del sistema de archivos."
 
-#: includes/Staging.php:1750
+#: includes/Staging.php:1958
 msgid "Unable to initialize WP Filesystem."
 msgstr "No se puede inicializar el sistema de archivos WP."
 
-#: includes/Staging.php:1757
+#: includes/Staging.php:1965
 msgid "Unable to execute script (permission error)."
 msgstr "No se puede ejecutar el script (error de permisos)."
 
-#: includes/Staging.php:1795
+#: includes/Staging.php:2003
 msgid "A deployment is currently in progress. Please wait for it to finish."
 msgstr "Actualmente se está realizando un despliegue. Por favor, esperad a que termine."
 
-#: includes/Staging.php:1808
+#: includes/Staging.php:2021
 msgid "Unable to store the staging authentication token. A persistent object cache may be out of sync with the database, or the database is not accepting writes."
 msgstr "No se puede almacenar el token de autenticación por etapas. Una caché de objetos persistente puede estar desincronizada con la base de datos, o la base de datos no acepta escrituras."
 
-#: includes/Staging.php:1839
+#: includes/Staging.php:2067
 #: views/staging-log.php:11
 msgid "Log Staging"
 msgstr "Escenificación de troncos"
 
-#: includes/Staging.php:1853
+#: includes/Staging.php:2081
 msgid "Don't have capabilities to access this page"
 msgstr "No tengo capacidad para acceder a esta página"
 
-#: includes/Staging.php:1954
+#: includes/Staging.php:2182
 msgid "Staging configuration was automatically repaired."
 msgstr "La configuración de etapas se reparaba automáticamente."
 
@@ -431,12 +528,20 @@ msgid "Clone to staging"
 msgstr "Clonar a preproducción"
 
 #: build/staging/bundle.js:1
+msgid "Your production site is currently being cloned to staging in the background. Please refresh shortly to check its status."
+msgstr ""
+
+#: build/staging/bundle.js:1
 msgid "Staging Site"
 msgstr "Sitio de preproducción"
 
 #: build/staging/bundle.js:1
 msgid "You don't have a staging site yet."
 msgstr "Todavía no tienes un sitio de preproducción."
+
+#: build/staging/bundle.js:1
+msgid "A staging site is currently being created in the background. Please refresh shortly to check its status."
+msgstr ""
 
 #: build/staging/bundle.js:1
 msgid "Create staging site"

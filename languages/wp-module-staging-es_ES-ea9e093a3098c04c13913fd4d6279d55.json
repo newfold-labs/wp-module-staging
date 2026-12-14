@@ -1,6 +1,6 @@
 {
-    "translation-revision-date": "2026-11-13T05:08:52+00:00",
-    "generator": "WP-CLI\/2.12.0",
+    "translation-revision-date": "2026-12-14T16:36:20+00:00",
+    "generator": "WP-CLI\/3.0.1",
     "source": "build\/staging\/bundle.js",
     "domain": "messages",
     "locale_data": {
@@ -31,11 +31,17 @@
             "Clone to staging": [
                 "Clonar a preproducci\u00f3n"
             ],
+            "Your production site is currently being cloned to staging in the background. Please refresh shortly to check its status.": [
+                ""
+            ],
             "Staging Site": [
                 "Sitio de preproducci\u00f3n"
             ],
             "You don't have a staging site yet.": [
                 "Todav\u00eda no tienes un sitio de preproducci\u00f3n."
+            ],
+            "A staging site is currently being created in the background. Please refresh shortly to check its status.": [
+                ""
             ],
             "Create staging site": [
                 "Crear sitio de preproducci\u00f3n"
