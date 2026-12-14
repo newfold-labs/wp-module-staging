@@ -40,6 +40,33 @@ class FileCopier {
 	const MAX_RESNAPSHOTS = 3;
 
 	/**
+	 * Last OS/filesystem error captured by copyOne() or ensureDirectory().
+	 *
+	 * @var string
+	 */
+	private static $last_error = '';
+
+	/**
+	 * Return the last error captured by copyOne() or ensureDirectory().
+	 *
+	 * @return string
+	 */
+	public static function getLastError() {
+		return (string) self::$last_error;
+	}
+
+	/**
+	 * Capture the last PHP/OS error message, or a fallback description.
+	 *
+	 * @param string $fallback Fallback reason when PHP did not populate error_get_last().
+	 * @return string
+	 */
+	private static function captureError( $fallback ) {
+		$err = error_get_last();
+		return isset( $err['message'] ) && '' !== $err['message'] ? (string) $err['message'] : $fallback;
+	}
+
+	/**
 	 * Ensure one directory entry from the manifest exists on the destination tree.
 	 *
 	 * @param string $src         Absolute source directory path.
@@ -49,24 +76,36 @@ class FileCopier {
 	 * @return string One of the RESULT_* constants.
 	 */
 	public static function ensureDirectory( $src, $dest, $mtime, $source_root ) {
+		self::$last_error = '';
 		if ( ! is_dir( $src ) ) {
 			$parent_ok = is_dir( dirname( $src ) );
 			$root_ok   = is_dir( $source_root );
-			return ( $parent_ok && $root_ok ) ? self::RESULT_SKIP : self::RESULT_ERROR;
+			if ( $parent_ok && $root_ok ) {
+				return self::RESULT_SKIP;
+			}
+			self::$last_error = 'source directory tree missing';
+			return self::RESULT_ERROR;
 		}
 
 		$dest_dir = dirname( $dest );
 		if ( ! is_dir( $dest_dir ) ) {
-			if ( ! mkdir( $dest_dir, 0755, true ) && ! is_dir( $dest_dir ) ) {
+			error_clear_last();
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+			if ( ! @mkdir( $dest_dir, 0755, true ) && ! is_dir( $dest_dir ) ) {
+				self::$last_error = self::captureError( 'mkdir parent failed' );
 				return self::RESULT_ERROR;
 			}
 			self::applyDirModeFromSource( dirname( $src ), $dest_dir );
 		}
 		if ( is_dir( $dest ) ) {
 			self::applyDirModeFromSource( $src, $dest );
-		} elseif ( ! mkdir( $dest, 0755, false ) && ! is_dir( $dest ) ) {
-			return self::RESULT_ERROR;
 		} else {
+			error_clear_last();
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+			if ( ! @mkdir( $dest, 0755, false ) && ! is_dir( $dest ) ) {
+				self::$last_error = self::captureError( 'mkdir failed' );
+				return self::RESULT_ERROR;
+			}
 			self::applyDirModeFromSource( $src, $dest );
 		}
 		if ( $mtime > 0 ) {
@@ -92,6 +131,7 @@ class FileCopier {
 	 * @return string One of the RESULT_* constants.
 	 */
 	public static function copyOne( $src, $dest, &$size, &$mtime, $link_cand, &$offset, $deadline, $source_root, &$resnapshots = 0 ) {
+		self::$last_error = '';
 		if ( ! file_exists( $src ) ) {
 			// The source is gone. Distinguish a single file genuinely removed between walk and copy (safe
 			// to skip) from the whole subtree or content root having vanished -- e.g. a concurrent clone
@@ -100,12 +140,19 @@ class FileCopier {
 			// only when the immediate parent dir AND the content root both still exist; else fail CLOSED.
 			$parent_ok = is_dir( dirname( $src ) );
 			$root_ok   = is_dir( $source_root );
-			return ( $parent_ok && $root_ok ) ? self::RESULT_SKIP : self::RESULT_ERROR;
+			if ( $parent_ok && $root_ok ) {
+				return self::RESULT_SKIP;
+			}
+			self::$last_error = 'source tree missing';
+			return self::RESULT_ERROR;
 		}
 
 		$dest_dir = dirname( $dest );
 		if ( ! is_dir( $dest_dir ) ) {
-			if ( ! mkdir( $dest_dir, 0755, true ) && ! is_dir( $dest_dir ) ) {
+			error_clear_last();
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+			if ( ! @mkdir( $dest_dir, 0755, true ) && ! is_dir( $dest_dir ) ) {
+				self::$last_error = self::captureError( 'mkdir destination failed' );
 				return self::RESULT_ERROR;
 			}
 			self::applyDirModeFromSource( dirname( $src ), $dest_dir );
@@ -137,11 +184,17 @@ class FileCopier {
 		}
 
 		// 2. Resumable byte copy.
-		$in = fopen( $src, 'rb' );
+		error_clear_last();
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		$in = @fopen( $src, 'rb' );
 		if ( false === $in ) {
 			// Enumerated but now unreadable. Tolerate the legacy htaccess exception (unreadable
 			// .htaccess.* backups); otherwise fail CLOSED rather than silently omit the file.
-			return self::isIgnorable( $src ) ? self::RESULT_SKIP : self::RESULT_ERROR;
+			if ( self::isIgnorable( $src ) ) {
+				return self::RESULT_SKIP;
+			}
+			self::$last_error = self::captureError( 'unable to open source file' );
+			return self::RESULT_ERROR;
 		}
 		// Snapshot integrity: the manifest recorded this file's size + mtime at enumeration. If either
 		// has changed, the file was rewritten/appended/truncated since, so copying exactly the manifest
@@ -155,6 +208,7 @@ class FileCopier {
 		$sstat = fstat( $in );
 		if ( false === $sstat ) {
 			fclose( $in );
+			self::$last_error = 'fstat failed on source file';
 			return self::RESULT_ERROR;
 		}
 		if ( (int) $sstat['size'] !== (int) $size || (int) $sstat['mtime'] !== (int) $mtime ) {
@@ -164,6 +218,7 @@ class FileCopier {
 				// it shrank below our progress, fail this attempt so CopyEngine's retry cap bounds it.
 				if ( (int) $sstat['size'] < (int) $size ) {
 					fclose( $in );
+					self::$last_error = 'source file shrank during copy';
 					return self::RESULT_ERROR;
 				}
 			} else {
@@ -179,25 +234,33 @@ class FileCopier {
 		// inode (a re-processed entry, or a stale -new), writing through it would truncate and corrupt
 		// live production; unlinking breaks the link so we write a fresh, independent file.
 		if ( 0 === $offset && ( is_file( $dest ) || is_link( $dest ) ) ) {
+			error_clear_last();
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.unlink_unlink
 			@unlink( $dest );
 			clearstatcache( true, $dest );
 			if ( is_file( $dest ) || is_link( $dest ) ) {
 				// The unlink failed and the dest is still there. If it is a hardlink to production, the
 				// byte copy below would write THROUGH it and corrupt live production. Fail CLOSED.
 				fclose( $in );
+				self::$last_error = self::captureError( 'unable to remove existing destination file' );
 				return self::RESULT_ERROR;
 			}
 		}
 		// 'cb' = create/keep, do not truncate. Cut any partial tail past the checkpointed offset, then
 		// position both handles at it, so resume is exact and a dead request leaves no stray bytes.
-		$out = fopen( $dest, 'cb' );
+		error_clear_last();
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		$out = @fopen( $dest, 'cb' );
 		if ( false === $out ) {
 			fclose( $in );
+			self::$last_error = self::captureError( 'unable to open destination file' );
 			return self::RESULT_ERROR;
 		}
+		error_clear_last();
 		if ( ! ftruncate( $out, $offset ) || -1 === fseek( $out, $offset ) || ( $offset > 0 && -1 === fseek( $in, $offset ) ) ) {
 			fclose( $in );
 			fclose( $out );
+			self::$last_error = self::captureError( 'unable to seek or truncate destination file' );
 			return self::RESULT_ERROR;
 		}
 
@@ -208,16 +271,25 @@ class FileCopier {
 		$result = self::RESULT_DONE;
 		while ( $offset < $size ) {
 			$to_read = (int) min( self::CHUNK_BYTES, $size - $offset );
-			$buf     = fread( $in, $to_read );
+			error_clear_last();
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_fread
+			$buf = @fread( $in, $to_read );
 			if ( false === $buf || '' === $buf ) {
-				$result = self::RESULT_ERROR; // Read error or unexpected EOF (source shrank).
+				self::$last_error = self::captureError( 'read error or unexpected EOF on source file' );
+				$result           = self::RESULT_ERROR; // Read error or unexpected EOF (source shrank).
 				break;
 			}
-			$written = fwrite( $out, $buf );
+			error_clear_last();
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+			$written = @fwrite( $out, $buf );
 			if ( false === $written || $written < strlen( $buf ) ) {
 				// Short write = out of space / over quota. Do not advance the offset past what landed.
-				$offset += is_int( $written ) ? $written : 0;
-				$result  = self::RESULT_ERROR;
+				$detail           = self::captureError( '' );
+				self::$last_error = '' !== $detail
+					? $detail
+					: sprintf( 'short write (%d/%d bytes)', is_int( $written ) ? $written : 0, strlen( $buf ) );
+				$offset          += is_int( $written ) ? $written : 0;
+				$result           = self::RESULT_ERROR;
 				break;
 			}
 			$offset += $written;
@@ -242,7 +314,9 @@ class FileCopier {
 		}
 		@touch( $dest, $mtime );
 		clearstatcache( true, $dest );
-		if ( filesize( $dest ) !== $size ) {
+		$dest_size = filesize( $dest );
+		if ( $dest_size !== $size ) {
+			self::$last_error = sprintf( 'destination size mismatch (%s != %d)', false === $dest_size ? 'false' : (string) $dest_size, $size );
 			return self::RESULT_ERROR;
 		}
 		return self::RESULT_DONE;

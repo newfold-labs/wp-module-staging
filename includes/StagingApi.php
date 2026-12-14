@@ -241,12 +241,12 @@ class StagingApi extends \WP_REST_Controller {
 		return array(
 			'type'    => array(
 				'default'           => 'deploy_files',
-				'enum'              => array( 'deploy_files' ),
+				'enum'              => array( 'deploy_files', 'create', 'clone' ),
 				'validate_callback' => function ( $value ) {
-					return in_array( $value, array( 'deploy_files' ), true );
+					return in_array( $value, array( 'deploy_files', 'create', 'clone' ), true );
 				},
 			),
-			// Advance only: true on the first call of a new deploy to discard any prior job's state so a
+			// Advance only: true on the first call of a new job to discard any prior job's state so a
 			// previous run's terminal 'done'/'error' does not short-circuit it. Ignored by status.
 			'restart' => array(
 				'default'           => false,
@@ -295,6 +295,8 @@ class StagingApi extends \WP_REST_Controller {
 
 		return rest_ensure_response(
 			array(
+				'cloneInProgress'        => $this->staging->isCloneInProgress(),
+				'createInProgress'       => $this->staging->isCreateInProgress(),
 				'creationDate'           => $this->staging->getCreationDate(),
 				'currentEnvironment'     => $this->staging->getEnvironment(),
 				'productionDir'          => $this->staging->getProductionDir(),

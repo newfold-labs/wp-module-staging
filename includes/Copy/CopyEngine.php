@@ -111,14 +111,20 @@ class CopyEngine {
 	 * @return array { status: running|success|error, progress: array, message?: string }
 	 */
 	public function advance() {
-		if ( ! is_dir( $this->config['job_dir'] ) && ! mkdir( $this->config['job_dir'], 0700, true ) && ! is_dir( $this->config['job_dir'] ) ) {
-			return $this->result( 'error', __( 'Could not create the copy job directory.', 'wp-module-staging' ) );
+		if ( ! is_dir( $this->config['job_dir'] ) ) {
+			error_clear_last();
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+			if ( ! @mkdir( $this->config['job_dir'], 0700, true ) && ! is_dir( $this->config['job_dir'] ) ) {
+				return $this->result( 'error', self::withErrorDetail( __( 'Could not create the copy job directory.', 'wp-module-staging' ), self::lastPhpError() ) );
+			}
 		}
 
-		$lock = fopen( $this->lock_path, 'cb' );
+		error_clear_last();
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		$lock = @fopen( $this->lock_path, 'cb' );
 		if ( false === $lock ) {
 			// Cannot even open the lock file (permission/space). Fail rather than loop "running" forever.
-			return $this->result( 'error', __( 'Could not open the copy lock.', 'wp-module-staging' ) );
+			return $this->result( 'error', self::withErrorDetail( __( 'Could not open the copy lock.', 'wp-module-staging' ), self::lastPhpError() ) );
 		}
 		if ( ! flock( $lock, LOCK_EX | LOCK_NB ) ) {
 			fclose( $lock );
@@ -163,10 +169,12 @@ class CopyEngine {
 				)
 			);
 			if ( ! $cp->save() ) {
-				return $this->result( 'error', __( 'Could not write the copy cursor.', 'wp-module-staging' ) );
+				return $this->result( 'error', self::withErrorDetail( __( 'Could not write the copy cursor.', 'wp-module-staging' ), $cp->getLastError() ) );
 			}
-			if ( false === file_put_contents( $this->manifest->path(), '' ) ) {
-				return $this->result( 'error', __( 'Could not create the copy manifest.', 'wp-module-staging' ) );
+			error_clear_last();
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			if ( false === @file_put_contents( $this->manifest->path(), '' ) ) {
+				return $this->result( 'error', self::withErrorDetail( __( 'Could not create the copy manifest.', 'wp-module-staging' ), self::lastPhpError() ) );
 			}
 		}
 
@@ -189,7 +197,7 @@ class CopyEngine {
 			// A failed save (full disk / over quota) must fail the job, not report progress that did not
 			// persist: on the next burst the cursor would reload stale and could mis-sequence the phases.
 			if ( ! $cp->save() ) {
-				return $this->result( 'error', __( 'Could not write the copy cursor.', 'wp-module-staging' ) );
+				return $this->result( 'error', self::withErrorDetail( __( 'Could not write the copy cursor.', 'wp-module-staging' ), $cp->getLastError() ) );
 			}
 			return $this->result( 'running' );
 		}
@@ -203,7 +211,7 @@ class CopyEngine {
 			// Persist the copy cursor before reporting; a failed save would otherwise lose the advance and
 			// let the next burst re-copy from a stale offset (or, at DONE, fail to record completion).
 			if ( ! $cp->save() ) {
-				return $this->result( 'error', __( 'Could not write the copy cursor.', 'wp-module-staging' ) );
+				return $this->result( 'error', self::withErrorDetail( __( 'Could not write the copy cursor.', 'wp-module-staging' ), $cp->getLastError() ) );
 			}
 			return $status;
 		}
@@ -322,8 +330,11 @@ class CopyEngine {
 					);
 					return $this->result(
 						'error',
-						/* translators: %s: file path. */
-						sprintf( __( 'Failed to copy %s after repeated attempts.', 'wp-module-staging' ), $rel )
+						self::withErrorDetail(
+							/* translators: %s: file path. */
+							sprintf( __( 'Failed to copy %s after repeated attempts.', 'wp-module-staging' ), $rel ),
+							FileCopier::getLastError()
+						)
 					);
 				}
 				break; // Try again on the next burst.
@@ -394,6 +405,27 @@ class CopyEngine {
 			return $rel . $suffix;
 		}
 		return substr( $rel, 0, $slash ) . $suffix . substr( $rel, $slash );
+	}
+
+	/**
+	 * Append an underlying OS/PHP error detail to a base error message when available.
+	 *
+	 * @param string $base   Human-readable base message.
+	 * @param string $detail Underlying OS/PHP detail, or empty string.
+	 * @return string
+	 */
+	private static function withErrorDetail( $base, $detail ) {
+		return '' !== $detail ? sprintf( '%s (%s)', $base, $detail ) : $base;
+	}
+
+	/**
+	 * Return the last PHP error message, or empty string if none.
+	 *
+	 * @return string
+	 */
+	private static function lastPhpError() {
+		$err = error_get_last();
+		return isset( $err['message'] ) ? (string) $err['message'] : '';
 	}
 
 	/**
