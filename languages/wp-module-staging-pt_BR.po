@@ -1,138 +1,167 @@
+#
 msgid ""
 msgstr ""
-"Content-Transfer-Encoding: 8bit\n"
-"Content-Type: text/plain; charset=UTF-8\n"
-"Language: pt_BR\n"
-"Language-Team: Brazilian Portuguese <ldpbr-translation@lists.sourceforge.net>\n"
-"Last-Translator: Carlos Rodriguez <carlos.rodriguez@newfold.com>\n"
-"MIME-Version: 1.0\n"
-"PO-Revision-Date: 2026-12-14T16:36:20+00:00\n"
-"POT-Creation-Date: 2025-02-13T09:55:55+00:00\n"
-"Plural-Forms: nplurals=2; plural=(n > 1);\n"
 "Project-Id-Version: \n"
 "Report-Msgid-Bugs-To: https://github.com/newfold-labs/wp-module-staging/issues\n"
+"POT-Creation-Date: 2025-02-13T09:55:55+00:00\n"
+"PO-Revision-Date: 2026-12-14T18:54:38+00:00\n"
+"Last-Translator: Carlos Rodriguez <carlos.rodriguez@newfold.com>\n"
+"Language-Team: Brazilian Portuguese <ldpbr-translation@lists.sourceforge.net>\n"
+"Language: pt_BR\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
 "X-Domain: wp-module-staging\n"
 "X-Generator: WP-CLI 2.11.0\n"
 
-#: includes/Copy/CloneStagingController.php:90
-msgid "Could not create the clone copy job directory."
-msgstr ""
+#: includes/Staging.php:1833
+msgid "A clone to staging is already in progress. Wait for it to finish before running another staging operation."
+msgstr "Um clone do staging já está em andamento. Espere que termine antes de executar outra operação de staging."
 
-#: includes/Copy/CloneStagingController.php:97
-msgid "Could not open the clone copy lock."
-msgstr ""
+#: includes/Staging.php:1811
+msgid "A content deploy is already in progress. Wait for it to finish before running another staging operation."
+msgstr "Uma implantação de conteúdo já está em andamento. Espere o fim antes de rodar outra operação de staging."
 
-#: includes/Copy/CloneStagingController.php:104
-msgid "Cloning to staging timed out. Start it again."
-msgstr ""
+#: includes/Staging.php:2003
+msgid "A deployment is currently in progress. Please wait for it to finish."
+msgstr "Uma implantação está em andamento. Por favor, aguarde o término."
 
-#: includes/Copy/CloneStagingController.php:111
-msgid "Cloning to staging lost its lock to another staging operation and was stopped. Start it again."
-msgstr ""
+#: includes/StagingBootstrapCheck.php:347
+msgid "A plugin has a code conflict (Cannot redeclare). Deactivate third-party plugins and switch to a default theme such as Twenty Twenty-Five, then try again."
+msgstr "Um plugin tem um conflito de código (Não é possível redeclarar). Desative plugins de terceiros e mude para um tema padrão como o Twenty Twenty-Five, então tente novamente."
 
-#: includes/Copy/CloneStagingController.php:234
-#: includes/Staging.php:555
-msgid "Cloning can only be done from the production environment."
-msgstr "A clonagem só pode ser feita a partir do ambiente de produção."
+#: includes/StagingBootstrapCheck.php:279
+msgid "A plugin or theme is not compatible with PHP 8 because it uses create_function(), which was removed. Deactivate third-party plugins and switch to a default theme such as Twenty Twenty-Five, then try again."
+msgstr "Um plugin ou tema não é compatível com PHP 8 porque usa create_function(), que foi removido. Desative plugins de terceiros e mude para um tema padrão como Twenty Twenty-Five, então tente novamente."
 
-#: includes/Copy/CloneStagingController.php:241
-msgid "Staging environment does not exist!"
-msgstr ""
+#: includes/Staging.php:1822
+msgid "A staging site creation is already in progress. Wait for it to finish before running another staging operation."
+msgstr "A criação de um site de staging já está em andamento. Espere que ele termine antes de executar outra operação de staging."
+
+#: build/staging/bundle.js:1
+msgid "A staging site is a duplicate of your live site, offering a secure environment to experiment, test updates, and deploy when ready."
+msgstr "Um site de testes é uma cópia do seu site ao vivo, oferecendo um ambiente seguro para experimentar, testar atualizações e implantar quando estiver pronto."
+
+#: build/staging/bundle.js:1
+msgid "A staging site is currently being created in the background. Please refresh shortly to check its status."
+msgstr "Um site de preparação está sendo criado em segundo plano. Por favor, atualize em breve para verificar seu status."
+
+#: build/staging/bundle.js:1
+msgid "An unknown error has occurred."
+msgstr "Ocorreu um erro desconhecido."
+
+#: build/staging/bundle.js:1
+msgid "Cancel"
+msgstr "Cancelar"
+
+#: build/staging/bundle.js:1
+msgid "Clone"
+msgstr "Clonar"
 
 #: includes/Copy/CloneStagingController.php:275
 msgid "Clone setup failed."
-msgstr ""
+msgstr "A configuração do clone falhou."
 
-#: includes/Copy/CloneStagingController.php:316
-#: includes/Copy/CreateStagingController.php:354
-msgid "Copying content files to staging failed."
-msgstr ""
+#: build/staging/bundle.js:1
+msgid "Clone to staging"
+msgstr "Clonar para testes"
+
+#: build/staging/bundle.js:1
+msgid "Cloned to Staging"
+msgstr "Clonado para o ambiente de testes"
+
+#: includes/Copy/CloneStagingController.php:234 includes/Staging.php:555
+msgid "Cloning can only be done from the production environment."
+msgstr "A clonagem só pode ser feita a partir do ambiente de produção."
+
+#: build/staging/bundle.js:1
+msgid "Cloning production to staging, this should take about a minute."
+msgstr "Clonando o ambiente de produção para o ambiente de testes. Isso deve levar cerca de um minuto."
 
 #: includes/Copy/CloneStagingController.php:371
 msgid "Cloning the database to staging failed."
-msgstr ""
+msgstr "A clonagem do banco de dados para o staging falhou."
 
-#: includes/Copy/CloneStagingController.php:433
-msgid "Finalizing the staging clone failed."
-msgstr ""
+#: includes/Copy/CloneStagingController.php:111
+msgid "Cloning to staging lost its lock to another staging operation and was stopped. Start it again."
+msgstr "A clonagem para a etapa perdeu o bloqueio para outra operação de preparação e foi interrompida. Inicie de novo."
 
-#: includes/Copy/CloneStagingController.php:494
-#: includes/Copy/CloneStagingController.php:560
-msgid "Website cloned successfully."
-msgstr ""
+#: includes/Copy/CloneStagingController.php:104
+msgid "Cloning to staging timed out. Start it again."
+msgstr "Clonagem para estágio com tempo de limitação. Inicie de novo."
 
-#: includes/Copy/ContentCopyController.php:105
-msgid "Could not create the content copy job directory."
-msgstr "Não foi possível criar o diretório de tarefas de copiar conteúdo."
+#: build/staging/bundle.js:1
+msgid "Confirm Clone Action"
+msgstr "Confirmar Ação de Clonagem"
 
-#: includes/Copy/ContentCopyController.php:112
-msgid "Could not open the content copy lock."
-msgstr "Não consegui abrir o bloqueio de cópia de conteúdo."
+#: build/staging/bundle.js:1
+msgid "Confirm Delete"
+msgstr "Confirmar Exclusão"
 
-#: includes/Copy/ContentCopyController.php:119
-msgid "The deploy was abandoned and timed out. Start it again."
-msgstr "O desdobramento foi abandonado e com tempo de expiração. Inicie novamente."
-
-#: includes/Copy/ContentCopyController.php:126
-msgid "The deploy lost its lock to another staging operation and was stopped before changing production. Start the deploy again."
-msgstr "O desdobramento perdeu o travamento para outra operação de preparação e foi interrompido antes de mudar a produção. Iniciar o desdobramento novamente."
+#: build/staging/bundle.js:1
+msgid "Confirm Deployment"
+msgstr "Confirmar Implantação"
 
 #: includes/Copy/ContentCopyController.php:208
 msgid "Content deploy setup failed."
 msgstr "A configuração do Content Deploy falhou."
 
+#: includes/Copy/CopyEngine.php:208
+msgid "Copy manifest is incomplete; cannot continue."
+msgstr "O manifesto de cópia está incompleto; não pode continuar."
+
 #: includes/Copy/ContentCopyController.php:257
 msgid "Copying content files failed."
 msgstr "Copiar arquivos de conteúdo falhou."
 
-#: includes/Copy/ContentCopyController.php:298
-msgid "Preparing the WordPress core for deploy failed."
-msgstr "A preparação do núcleo do WordPress para implantação falhou."
+#: includes/Copy/CloneStagingController.php:316 includes/Copy/CreateStagingController.php:354
+msgid "Copying content files to staging failed."
+msgstr "A cópia dos arquivos de conteúdo para o staging falhou."
 
-#: includes/Copy/ContentCopyController.php:346
-msgid "Finalizing the content deploy failed."
-msgstr "A finalização da implantação do conteúdo falhou."
+#: includes/Copy/CreateStagingController.php:410
+msgid "Copying the staging database failed."
+msgstr "A cópia do banco de dados de staging falhou."
 
-#: includes/Copy/ContentCopyController.php:451
-#: includes/Staging.php:1239
-#: includes/Staging.php:1257
-#: includes/Staging.php:1286
-#: includes/Staging.php:1315
-#: includes/Staging.php:1986
-#: includes/Staging.php:1997
-msgid "Deployment in progress. This may take several minutes."
-msgstr "Implantação em andamento. Isso pode levar vários minutos."
+#: includes/Copy/CloneStagingController.php:90
+msgid "Could not create the clone copy job directory."
+msgstr "Não foi possível criar o diretório da tarefa de cópia de clonagem."
 
-#: includes/Copy/ContentCopyController.php:470
-#: includes/Staging.php:1194
-msgid "Files deployed successfully."
-msgstr "Arquivos foram distribuídos com sucesso."
+#: includes/Copy/ContentCopyController.php:105
+msgid "Could not create the content copy job directory."
+msgstr "Não foi possível criar o diretório de tarefas de copiar conteúdo."
 
 #: includes/Copy/CopyEngine.php:118
 msgid "Could not create the copy job directory."
 msgstr "Não foi possível criar o diretório de tarefas de cópia."
 
-#: includes/Copy/CopyEngine.php:127
-msgid "Could not open the copy lock."
-msgstr "Não consegui abrir o bloqueio de cópia."
-
-#: includes/Copy/CopyEngine.php:172
-#: includes/Copy/CopyEngine.php:200
-#: includes/Copy/CopyEngine.php:214
-msgid "Could not write the copy cursor."
-msgstr "Não consegui escrever o cursor de texto."
-
 #: includes/Copy/CopyEngine.php:177
 msgid "Could not create the copy manifest."
 msgstr "Não foi possível criar o manifesto de cópia."
+
+#: includes/Copy/CreateStagingController.php:90
+msgid "Could not create the staging copy job directory."
+msgstr "Não foi possível criar o diretório da tarefa de cópia de preparação."
 
 #: includes/Copy/CopyEngine.php:187
 msgid "Could not enumerate the files to copy."
 msgstr "Não foi possível enumerar os arquivos para copiar."
 
-#: includes/Copy/CopyEngine.php:208
-msgid "Copy manifest is incomplete; cannot continue."
-msgstr "O manifesto de cópia está incompleto; não pode continuar."
+#: includes/Copy/CloneStagingController.php:97
+msgid "Could not open the clone copy lock."
+msgstr "Não foi possível abrir o cadeado de cópia clonada."
+
+#: includes/Copy/ContentCopyController.php:112
+msgid "Could not open the content copy lock."
+msgstr "Não consegui abrir o bloqueio de cópia de conteúdo."
+
+#: includes/Copy/CopyEngine.php:127
+msgid "Could not open the copy lock."
+msgstr "Não consegui abrir o bloqueio de cópia."
+
+#: includes/Copy/CreateStagingController.php:97
+msgid "Could not open the staging copy lock."
+msgstr "Não foi possível abrir o bloqueio de cópia de staging."
 
 #: includes/Copy/CopyEngine.php:233
 msgid "Could not read the copy manifest."
@@ -142,413 +171,41 @@ msgstr "Não consegui ler o manifesto de cópias."
 msgid "Could not read the whole copy manifest; cannot continue safely."
 msgstr "Não consegui ler todo o manifesto de cópias; não consigo continuar com segurança."
 
-#: includes/Copy/CopyEngine.php:279
-msgid "The copy manifest is corrupt; cannot continue safely."
-msgstr "O manifesto de cópias está corrompido; não pode continuar com segurança."
-
-#. translators: %s: file path.
-#: includes/Copy/CopyEngine.php:335
-#, php-format
-msgid "Failed to copy %s after repeated attempts."
-msgstr "Falhei em copiar as porcentagens após várias tentativas."
-
-#: includes/Copy/CreateStagingController.php:90
-msgid "Could not create the staging copy job directory."
-msgstr ""
-
-#: includes/Copy/CreateStagingController.php:97
-msgid "Could not open the staging copy lock."
-msgstr ""
-
-#: includes/Copy/CreateStagingController.php:104
-msgid "Creating the staging site timed out. Start it again."
-msgstr ""
-
-#: includes/Copy/CreateStagingController.php:111
-msgid "Staging creation lost its lock to another staging operation and was stopped. Start it again."
-msgstr ""
-
-#: includes/Copy/CreateStagingController.php:259
-msgid "Staging can only be created from the production environment."
-msgstr ""
-
-#: includes/Copy/CreateStagingController.php:269
-#: includes/Staging.php:596
-msgid "Staging environment already exists!"
-msgstr "O ambiente de testes já existe!"
-
-#: includes/Copy/CreateStagingController.php:298
-msgid "Staging setup failed."
-msgstr ""
-
-#: includes/Copy/CreateStagingController.php:323
-msgid "Staging directory was not created during setup."
-msgstr ""
-
-#: includes/Copy/CreateStagingController.php:410
-msgid "Copying the staging database failed."
-msgstr ""
-
-#: includes/Copy/CreateStagingController.php:473
-msgid "Finalizing the staging site failed."
-msgstr ""
-
-#: includes/Copy/CreateStagingController.php:534
-#: includes/Copy/CreateStagingController.php:602
-msgid "Staging website created successfully."
-msgstr ""
-
-#: includes/Staging.php:712
-msgid "Unsupported content copy type."
-msgstr "Tipo de texto de conteúdo não suportado."
-
-#: includes/Staging.php:736
-#: includes/Staging.php:779
-#: includes/Staging.php:813
-#: includes/Staging.php:1792
-msgid "Invalid staging CLI command."
-msgstr "Comando CLI de testes inválido."
-
-#: includes/Staging.php:749
-#: includes/Staging.php:787
-#: includes/Staging.php:821
-msgid "Missing or invalid staging lock token."
-msgstr "Token de bloqueio de staging faltando ou inválido."
-
-#: includes/Staging.php:988
-msgid "Unable to create the deployment lock directory."
-msgstr "Não foi possível criar o diretório de bloqueio de implantação."
-
-#: includes/Staging.php:996
-msgid "Unable to open the deployment lock file."
-msgstr "Não foi possível abrir o arquivo de bloqueio de implantação."
-
-#: includes/Staging.php:1153
-msgid "Deployment failed. Check the staging log for details."
-msgstr "Implantação falhada. Confira o registro de staging para detalhes."
-
-#: includes/Staging.php:1195
-msgid "Database deployed successfully."
-msgstr "Banco de dados implantado com sucesso."
-
-#: includes/Staging.php:1196
-msgid "Files and Database deployed successfully."
-msgstr "Arquivos e Banco de Dados foram implantados com sucesso."
-
-#: includes/Staging.php:1199
-msgid "Deployment completed successfully."
-msgstr "Implantação concluída com sucesso."
-
-#: includes/Staging.php:1248
-msgid "The deployment stopped before it completed. Please try again."
-msgstr "A implantação parou antes de ser concluída. Por favor, tente novamente."
-
-#: includes/Staging.php:1357
-msgid "Unable to start the deployment process."
-msgstr "Não foi possível iniciar o processo de implantação."
-
-#: includes/Staging.php:1602
-msgid "The deployment is still running. Please wait and check again shortly."
-msgstr "A implantação ainda está em andamento. Por favor, aguarde e verifique novamente em breve."
-
-#: includes/Staging.php:1607
-msgid "Something gone wrong, please get in touch with our support."
-msgstr "Algo deu errado, por favor, entre em contato com nosso suporte."
-
-#: includes/Staging.php:1617
-msgid "The staging operation did not complete, please get in touch with our support."
-msgstr "A operação de preparação não foi concluída, por favor, entre em contato com nosso suporte."
-
-#: includes/Staging.php:1641
-msgid "You must switch to the production environment before destroying staging."
-msgstr "Você deve mudar para o ambiente de produção antes de excluir o ambiente de testes."
-
-#: includes/Staging.php:1663
-msgid "Switch to an environment you are already in, you cannot."
-msgstr "Você não pode mudar para um ambiente no qual já está."
-
-#: includes/Staging.php:1811
-msgid "A content deploy is already in progress. Wait for it to finish before running another staging operation."
-msgstr "Uma implantação de conteúdo já está em andamento. Espere o fim antes de rodar outra operação de staging."
-
-#: includes/Staging.php:1822
-msgid "A staging site creation is already in progress. Wait for it to finish before running another staging operation."
-msgstr ""
-
-#: includes/Staging.php:1833
-msgid "A clone to staging is already in progress. Wait for it to finish before running another staging operation."
-msgstr ""
-
-#. translators: Invalid character that was entered
-#: includes/Staging.php:1932
-#, php-format
-msgid "Invalid character (%s) in command."
-msgstr "Caractere inválido (%s) no comando."
-
-#: includes/Staging.php:1941
-msgid "Unable to execute script (disabled_function)."
-msgstr "Não foi possível executar o script (função desabilitada)."
-
-#: includes/Staging.php:1954
-msgid "Filesystem credentials required."
-msgstr "Credenciais do sistema de arquivos necessárias."
-
-#: includes/Staging.php:1958
-msgid "Unable to initialize WP Filesystem."
-msgstr "Não é possível inicializar o WP Filesystem."
-
-#: includes/Staging.php:1965
-msgid "Unable to execute script (permission error)."
-msgstr "Não foi possível executar o script (erro de permissão)."
-
-#: includes/Staging.php:2003
-msgid "A deployment is currently in progress. Please wait for it to finish."
-msgstr "Uma implantação está em andamento. Por favor, aguarde o término."
-
-#: includes/Staging.php:2021
-msgid "Unable to store the staging authentication token. A persistent object cache may be out of sync with the database, or the database is not accepting writes."
-msgstr "Não é possível armazenar o token de autenticação de staging. Um cache de objetos persistente pode estar fora de sincronia com o banco de dados, ou o banco de dados não está aceitando escritas."
-
-#: includes/Staging.php:2067
-#: views/staging-log.php:11
-msgid "Log Staging"
-msgstr "Estágio de Tronco"
-
-#: includes/Staging.php:2081
-msgid "Don't have capabilities to access this page"
-msgstr "Não tenho capacidade para acessar esta página"
-
-#: includes/Staging.php:2182
-msgid "Staging configuration was automatically repaired."
-msgstr "A configuração de estágios foi reparada automaticamente."
-
-#: includes/StagingBootstrapCheck.php:279
-msgid "A plugin or theme is not compatible with PHP 8 because it uses create_function(), which was removed. Deactivate third-party plugins and switch to a default theme such as Twenty Twenty-Five, then try again."
-msgstr "Um plugin ou tema não é compatível com PHP 8 porque usa create_function(), que foi removido. Desative plugins de terceiros e mude para um tema padrão como Twenty Twenty-Five, então tente novamente."
-
-#. translators: %s: theme directory name.
-#: includes/StagingBootstrapCheck.php:287
-#, php-format
-msgid "The theme \"%s\" is not compatible with PHP 8 because it uses create_function(), which was removed. Deactivate it, then try again."
-msgstr "O tema \"%s\" não é compatível com PHP 8 porque usa create_function(), que foi removido. Desabilite-o e tente novamente."
-
-#. translators: %s: must-use plugin directory or file name.
-#: includes/StagingBootstrapCheck.php:295
-#, php-format
-msgid "The must-use plugin \"%s\" is not compatible with PHP 8 because it uses create_function(), which was removed. Remove it from mu-plugins, then try again."
-msgstr "O plugin indispensável \"%s\" não é compatível com PHP 8 porque usa create_function(), que foi removido. Remova dos múltiplos plugins e tente novamente."
-
-#. translators: %s: plugin directory name.
-#: includes/StagingBootstrapCheck.php:302
-#, php-format
-msgid "The plugin \"%s\" is not compatible with PHP 8 because it uses create_function(), which was removed. Deactivate it, then try again."
-msgstr "O plugin \"%s\" não é compatível com PHP 8 porque usa create_function(), que foi removido. Desligue-o e tente novamente."
-
-#. translators: 1: plugin or theme that declared the symbol first, 2: plugin or theme that declared it again.
-#: includes/StagingBootstrapCheck.php:317
-#, php-format
-msgid "The plugin or theme \"%1$s\" conflicts with \"%2$s\" (Cannot redeclare). Deactivate or remove one of them, then try again."
-msgstr "O plugin ou tema \"%1$s\" entra em conflito com \"%2$s\" (Não é possível redeclarar). Desative ou remova um deles, então tente novamente."
-
-#. translators: %s: theme directory name.
-#: includes/StagingBootstrapCheck.php:326
-#, php-format
-msgid "The theme \"%s\" has a code conflict (Cannot redeclare). Deactivate it, then try again."
-msgstr "O tema \"%s\" tem um conflito de código (Não é possível redeclarar). Desative e tente novamente."
-
-#. translators: %s: must-use plugin directory or file name.
-#: includes/StagingBootstrapCheck.php:334
-#, php-format
-msgid "The must-use plugin \"%s\" has a code conflict (Cannot redeclare). Remove it from mu-plugins, then try again."
-msgstr "O plugin obrigatório \"%s\" tem um conflito de código (Não é possível redeclarar). Remova do mu-plugins e tente novamente."
-
-#. translators: %s: plugin directory name.
-#: includes/StagingBootstrapCheck.php:342
-#, php-format
-msgid "The plugin \"%s\" has a code conflict (Cannot redeclare). Deactivate it, then try again."
-msgstr "O plugin \"%s\" tem um conflito de código (Não é possível redeclarar). Desative e tente novamente."
-
-#: includes/StagingBootstrapCheck.php:347
-msgid "A plugin has a code conflict (Cannot redeclare). Deactivate third-party plugins and switch to a default theme such as Twenty Twenty-Five, then try again."
-msgstr "Um plugin tem um conflito de código (Não é possível redeclarar). Desative plugins de terceiros e mude para um tema padrão como o Twenty Twenty-Five, então tente novamente."
-
-#: includes/StagingBootstrapCheck.php:358
-msgid "WordPress could not start because of a fatal error in a plugin or theme. Deactivate third-party plugins and switch to a default theme such as Twenty Twenty-Five, then try again."
-msgstr "O WordPress não conseguiu iniciar por causa de um erro fatal em um plugin ou tema. Desative plugins de terceiros e mude para um tema padrão como o Twenty Twenty-Five, então tente novamente."
-
-#. translators: %s: theme directory name.
-#: includes/StagingBootstrapCheck.php:366
-#, php-format
-msgid "The theme \"%s\" caused a fatal error while loading WordPress. Deactivate it, or deactivate third-party plugins and switch to a default theme such as Twenty Twenty-Five, then try again."
-msgstr "O tema \"%s\" causou um erro fatal ao carregar o WordPress. Desative ou desative plugins de terceiros e mude para um tema padrão como Twenty Twenty-Five, então tente novamente."
-
-#. translators: %s: must-use plugin directory or file name.
-#: includes/StagingBootstrapCheck.php:374
-#, php-format
-msgid "The must-use plugin \"%s\" caused a fatal error while loading WordPress. Remove it from mu-plugins, then try again."
-msgstr "O plugin obrigatório \"%s\" causou um erro fatal ao carregar o WordPress. Remova do múltiplo plugins e tente novamente."
-
-#. translators: %s: plugin directory name.
-#: includes/StagingBootstrapCheck.php:381
-#, php-format
-msgid "The plugin \"%s\" caused a fatal error while loading WordPress. Deactivate it, or deactivate third-party plugins and switch to a default theme such as Twenty Twenty-Five, then try again."
-msgstr "O plugin \"%s\" causou um erro fatal ao carregar o WordPress. Desative-o, ou desative plugins de terceiros e mude para um tema padrão como Twenty Twenty-Five, então tente novamente."
-
-#: includes/StagingCLI.php:19
-msgid "No sub-command provided"
-msgstr "Nenhum subcomando fornecido"
-
-#: includes/StagingCLI.php:39
-msgid "Invalid user."
-msgstr "Usuário inválido."
-
-#: includes/StagingCLI.php:67
-msgid "Invalid deploy type"
-msgstr "Tipo de implantação inválido"
-
-#: includes/StagingCLI.php:84
-msgid "Invalid action"
-msgstr "Ação inválida"
-
-#: includes/StagingCLI.php:96
-msgid "Invalid JSON response"
-msgstr "Resposta JSON inválida"
-
-#: includes/StagingCLI.php:239
-msgid "Error: "
-msgstr "Erro: "
-
-#: includes/StagingCLI.php:288
-msgid "Provided $data wasn't valid array or JSON string."
-msgstr "Os dados fornecidos não eram um array válido ou uma string JSON."
-
-#: includes/StagingMenu.php:33
-msgctxt "Menu item text"
-msgid "Staging"
-msgstr "Testes"
-
-#: includes/StagingMenu.php:53
-msgid "Staging Environment"
-msgstr "Ambiente de Testes"
-
-#: includes/StagingMenu.php:55
-msgid "Staging Actions"
-msgstr "Ações de Testes"
-
-#: includes/StagingMenu.php:71
-#: includes/StagingMenu.php:72
-msgid "Staging"
-msgstr "Preparo"
-
-#: views/staging-log.php:14
-msgid "Production DIR:"
-msgstr "Diretor de Produção:"
-
-#: views/staging-log.php:15
-msgid "Production URL:"
-msgstr "URL de produção:"
-
-#: views/staging-log.php:16
-msgid "Staging DIR:"
-msgstr "Montagem do DIR:"
-
-#: views/staging-log.php:17
-msgid "Staging URL:"
-msgstr "URL de staging:"
-
-#: views/staging-log.php:18
-msgid "Staging environment:"
-msgstr "Ambiente de preparação:"
-
-#: views/staging-log.php:24
-msgid "Filter by date (YYYY-MM-DD):"
-msgstr "Filtre por data (YYY-MM-DD):"
-
-#: views/staging-log.php:26
-msgid "Items per page:"
-msgstr "Itens por página:"
-
-#: views/staging-log.php:32
-msgid "Save"
-msgstr "Salvar"
-
-#: views/staging-log.php:34
-msgid "Reset"
-msgstr "Repor"
-
-#: views/staging-log.php:39
-msgid "Log"
-msgstr "Tora"
-
-#: views/staging-log.php:63
-#: views/staging-log.php:65
-msgid "Prev"
-msgstr "Prev"
-
-#: views/staging-log.php:132
-#: views/staging-log.php:134
-msgid "Next"
-msgstr "Próximo"
-
-#: views/staging-log.php:140
-msgid "No log found for selected date."
-msgstr "Nenhum registro encontrado para a data selecionada."
-
-#: build/staging/bundle.js:1
-msgid "Production Site"
-msgstr "Site de Produção"
-
-#: build/staging/bundle.js:1
-msgid "Currently editing"
-msgstr "Editando no momento"
-
-#: build/staging/bundle.js:1
-msgid "Not currently editing"
-msgstr "Não está editando no momento"
-
-#: build/staging/bundle.js:1
-msgid "Clone"
-msgstr "Clonar"
-
-#: build/staging/bundle.js:1
-msgid "Confirm Clone Action"
-msgstr "Confirmar Ação de Clonagem"
-
-#: build/staging/bundle.js:1
-msgid "This will overwrite anything in staging and update it to an exact clone of the current production site. Are you sure you want to proceed?"
-msgstr "Isso substituirá tudo no ambiente de testes e o atualizará como uma cópia exata do site de produção atual. Tem certeza de que deseja continuar?"
-
-#: build/staging/bundle.js:1
-msgid "Clone to staging"
-msgstr "Clonar para testes"
-
-#: build/staging/bundle.js:1
-msgid "Your production site is currently being cloned to staging in the background. Please refresh shortly to check its status."
-msgstr ""
-
-#: build/staging/bundle.js:1
-msgid "Staging Site"
-msgstr "Site de Testes"
-
-#: build/staging/bundle.js:1
-msgid "You don't have a staging site yet."
-msgstr "Você ainda não tem um site de testes."
-
-#: build/staging/bundle.js:1
-msgid "A staging site is currently being created in the background. Please refresh shortly to check its status."
-msgstr ""
+#: includes/Copy/CopyEngine.php:172 includes/Copy/CopyEngine.php:200 includes/Copy/CopyEngine.php:214
+msgid "Could not write the copy cursor."
+msgstr "Não consegui escrever o cursor de texto."
 
 #: build/staging/bundle.js:1
 msgid "Create staging site"
 msgstr "Criar site de testes"
 
 #: build/staging/bundle.js:1
-msgid "Delete Staging Site"
-msgstr "Excluir Site de Testes"
+msgid "Created"
+msgstr "Criado"
 
 #: build/staging/bundle.js:1
-msgid "This will permanently delete staging site. Are you sure you want to proceed? You can recreate another staging site at any time, but any specific changes you've made to this staging site will be lost."
-msgstr "Isso excluirá permanentemente o site de testes. Tem certeza de que deseja continuar? Você pode recriar outro site de testes a qualquer momento, mas quaisquer alterações específicas feitas neste site serão perdidas."
+msgid "Creating a staging site, this should take about a minute."
+msgstr "Criando um site de testes. Isso deve levar cerca de um minuto."
+
+#: includes/Copy/CreateStagingController.php:104
+msgid "Creating the staging site timed out. Start it again."
+msgstr "A criação do site de preparação expirou o tempo. Inicie-o novamente."
+
+#: build/staging/bundle.js:1
+msgid "Currently editing"
+msgstr "Editando no momento"
+
+#: includes/Staging.php:1195
+msgid "Database deployed successfully."
+msgstr "Banco de dados implantado com sucesso."
+
+#: build/staging/bundle.js:1
+msgid "Delete"
+msgstr "Excluir"
+
+#: build/staging/bundle.js:1
+msgid "Delete Staging Site"
+msgstr "Excluir Site de Testes"
 
 #: build/staging/bundle.js:1
 msgid "Deleted Staging"
@@ -559,56 +216,20 @@ msgid "Deleting the staging site, this should take about a minute."
 msgstr "Excluindo o site de testes. Isso deve levar cerca de um minuto."
 
 #: build/staging/bundle.js:1
-msgid "Cancel"
-msgstr "Cancelar"
-
-#: build/staging/bundle.js:1
-msgid "Cloned to Staging"
-msgstr "Clonado para o ambiente de testes"
-
-#: build/staging/bundle.js:1
-msgid "Cloning production to staging, this should take about a minute."
-msgstr "Clonando o ambiente de produção para o ambiente de testes. Isso deve levar cerca de um minuto."
-
-#: build/staging/bundle.js:1
-msgid "Staging Created"
-msgstr "Ambiente de testes criado"
-
-#: build/staging/bundle.js:1
-msgid "Creating a staging site, this should take about a minute."
-msgstr "Criando um site de testes. Isso deve levar cerca de um minuto."
-
-#: build/staging/bundle.js:1
-msgid "Created"
-msgstr "Criado"
-
-#: build/staging/bundle.js:1
-msgid "Delete"
-msgstr "Excluir"
-
-#: build/staging/bundle.js:1
-msgid "Confirm Delete"
-msgstr "Confirmar Exclusão"
-
-#: build/staging/bundle.js:1
 msgid "Deploy"
 msgstr "Implantar"
+
+#: build/staging/bundle.js:1
+msgid "Deploy Site"
+msgstr "Implantar Site"
 
 #: build/staging/bundle.js:1
 msgid "Deploy all changes"
 msgstr "Implantar todas as alterações"
 
 #: build/staging/bundle.js:1
-msgid "Confirm Deployment"
-msgstr "Confirmar Implantação"
-
-#: build/staging/bundle.js:1
 msgid "Deploy database only"
 msgstr "Implantar apenas o banco de dados"
-
-#: build/staging/bundle.js:1
-msgid "This will deploy staging to production and overwrite current production site. Are you sure you want to proceed?"
-msgstr "Isso implantará o ambiente de testes na produção e substituirá o site de produção atual. Tem certeza de que deseja continuar?"
 
 #: build/staging/bundle.js:1
 msgid "Deploy files only"
@@ -622,21 +243,238 @@ msgstr "Implantado"
 msgid "Deploying from staging to production, this should take about a minute."
 msgstr "Implantando do ambiente de testes para o de produção. Isso deve levar cerca de um minuto."
 
-#: build/staging/bundle.js:1
-msgid "Deploy Site"
-msgstr "Implantar Site"
+#: includes/Staging.php:1199
+msgid "Deployment completed successfully."
+msgstr "Implantação concluída com sucesso."
+
+#: includes/Staging.php:1153
+msgid "Deployment failed. Check the staging log for details."
+msgstr "Implantação falhada. Confira o registro de staging para detalhes."
+
+#: includes/Copy/ContentCopyController.php:451 includes/Staging.php:1239 includes/Staging.php:1257 includes/Staging.php:1286 includes/Staging.php:1315 includes/Staging.php:1986 includes/Staging.php:1997
+msgid "Deployment in progress. This may take several minutes."
+msgstr "Implantação em andamento. Isso pode levar vários minutos."
+
+#: includes/Staging.php:2081
+msgid "Don't have capabilities to access this page"
+msgstr "Não tenho capacidade para acessar esta página"
 
 #: build/staging/bundle.js:1
 msgid "Error"
 msgstr "Erro"
 
+#: includes/StagingCLI.php:239
+msgid "Error: "
+msgstr "Erro: "
+
+#. translators: %s: file path.
+#: includes/Copy/CopyEngine.php:335
+#, php-format
+msgid "Failed to copy %s after repeated attempts."
+msgstr "Falhei em copiar as porcentagens após várias tentativas."
+
+#: includes/Staging.php:1196
+msgid "Files and Database deployed successfully."
+msgstr "Arquivos e Banco de Dados foram implantados com sucesso."
+
+#: includes/Copy/ContentCopyController.php:470 includes/Staging.php:1194
+msgid "Files deployed successfully."
+msgstr "Arquivos foram distribuídos com sucesso."
+
+#: includes/Staging.php:1954
+msgid "Filesystem credentials required."
+msgstr "Credenciais do sistema de arquivos necessárias."
+
+#: views/staging-log.php:24
+msgid "Filter by date (YYYY-MM-DD):"
+msgstr "Filtre por data (YYY-MM-DD):"
+
+#: includes/Copy/ContentCopyController.php:346
+msgid "Finalizing the content deploy failed."
+msgstr "A finalização da implantação do conteúdo falhou."
+
+#: includes/Copy/CloneStagingController.php:433
+msgid "Finalizing the staging clone failed."
+msgstr "A finalização do clone de estágio falhou."
+
+#: includes/Copy/CreateStagingController.php:473
+msgid "Finalizing the staging site failed."
+msgstr "A finalização do local de preparação falhou."
+
+#: includes/StagingCLI.php:96
+msgid "Invalid JSON response"
+msgstr "Resposta JSON inválida"
+
+#: includes/StagingCLI.php:84
+msgid "Invalid action"
+msgstr "Ação inválida"
+
+#. translators: Invalid character that was entered
+#: includes/Staging.php:1932
+#, php-format
+msgid "Invalid character (%s) in command."
+msgstr "Caractere inválido (%s) no comando."
+
+#: includes/StagingCLI.php:67
+msgid "Invalid deploy type"
+msgstr "Tipo de implantação inválido"
+
+#: includes/Staging.php:736 includes/Staging.php:779 includes/Staging.php:813 includes/Staging.php:1792
+msgid "Invalid staging CLI command."
+msgstr "Comando CLI de testes inválido."
+
+#: includes/StagingCLI.php:39
+msgid "Invalid user."
+msgstr "Usuário inválido."
+
+#: views/staging-log.php:26
+msgid "Items per page:"
+msgstr "Itens por página:"
+
 #: build/staging/bundle.js:1
-msgid "A staging site is a duplicate of your live site, offering a secure environment to experiment, test updates, and deploy when ready."
-msgstr "Um site de testes é uma cópia do seu site ao vivo, oferecendo um ambiente seguro para experimentar, testar atualizações e implantar quando estiver pronto."
+msgid "Loading the production environment now."
+msgstr "Carregando o ambiente de produção agora."
+
+#: build/staging/bundle.js:1
+msgid "Loading the staging environment now."
+msgstr "Carregando o ambiente de testes agora."
+
+#: views/staging-log.php:39
+msgid "Log"
+msgstr "Tora"
+
+#: includes/Staging.php:2067 views/staging-log.php:11
+msgid "Log Staging"
+msgstr "Estágio de Tronco"
+
+#: includes/Staging.php:749 includes/Staging.php:787 includes/Staging.php:821
+msgid "Missing or invalid staging lock token."
+msgstr "Token de bloqueio de staging faltando ou inválido."
+
+#: views/staging-log.php:132 views/staging-log.php:134
+msgid "Next"
+msgstr "Próximo"
+
+#: views/staging-log.php:140
+msgid "No log found for selected date."
+msgstr "Nenhum registro encontrado para a data selecionada."
+
+#: includes/StagingCLI.php:19
+msgid "No sub-command provided"
+msgstr "Nenhum subcomando fornecido"
+
+#: build/staging/bundle.js:1
+msgid "Not currently editing"
+msgstr "Não está editando no momento"
+
+#: includes/Copy/ContentCopyController.php:298
+msgid "Preparing the WordPress core for deploy failed."
+msgstr "A preparação do núcleo do WordPress para implantação falhou."
+
+#: views/staging-log.php:63 views/staging-log.php:65
+msgid "Prev"
+msgstr "Prev"
 
 #: build/staging/bundle.js:1
 msgid "Proceed"
 msgstr "Prosseguir"
+
+#: views/staging-log.php:14
+msgid "Production DIR:"
+msgstr "Diretor de Produção:"
+
+#: build/staging/bundle.js:1
+msgid "Production Site"
+msgstr "Site de Produção"
+
+#: views/staging-log.php:15
+msgid "Production URL:"
+msgstr "URL de produção:"
+
+#: includes/StagingCLI.php:288
+msgid "Provided $data wasn't valid array or JSON string."
+msgstr "Os dados fornecidos não eram um array válido ou uma string JSON."
+
+#: views/staging-log.php:34
+msgid "Reset"
+msgstr "Repor"
+
+#: views/staging-log.php:32
+msgid "Save"
+msgstr "Salvar"
+
+#: includes/Staging.php:1607
+msgid "Something gone wrong, please get in touch with our support."
+msgstr "Algo deu errado, por favor, entre em contato com nosso suporte."
+
+#: includes/StagingMenu.php:71 includes/StagingMenu.php:72
+msgid "Staging"
+msgstr "Preparo"
+
+#: includes/StagingMenu.php:33
+msgctxt "Menu item text"
+msgid "Staging"
+msgstr "Testes"
+
+#: includes/StagingMenu.php:55
+msgid "Staging Actions"
+msgstr "Ações de Testes"
+
+#: build/staging/bundle.js:1
+msgid "Staging Created"
+msgstr "Ambiente de testes criado"
+
+#: views/staging-log.php:16
+msgid "Staging DIR:"
+msgstr "Montagem do DIR:"
+
+#: includes/StagingMenu.php:53
+msgid "Staging Environment"
+msgstr "Ambiente de Testes"
+
+#: build/staging/bundle.js:1
+msgid "Staging Site"
+msgstr "Site de Testes"
+
+#: views/staging-log.php:17
+msgid "Staging URL:"
+msgstr "URL de staging:"
+
+#: includes/Copy/CreateStagingController.php:259
+msgid "Staging can only be created from the production environment."
+msgstr "A encenação só pode ser criada a partir do ambiente de produção."
+
+#: includes/Staging.php:2182
+msgid "Staging configuration was automatically repaired."
+msgstr "A configuração de estágios foi reparada automaticamente."
+
+#: includes/Copy/CreateStagingController.php:111
+msgid "Staging creation lost its lock to another staging operation and was stopped. Start it again."
+msgstr "A criação de staging perdeu seu bloqueio para outra operação de staging e foi interrompida. Inicie-a novamente."
+
+#: includes/Copy/CreateStagingController.php:323
+msgid "Staging directory was not created during setup."
+msgstr "O diretório de staging não foi criado durante a instalação."
+
+#: includes/Copy/CreateStagingController.php:269 includes/Staging.php:596
+msgid "Staging environment already exists!"
+msgstr "O ambiente de testes já existe!"
+
+#: includes/Copy/CloneStagingController.php:241
+msgid "Staging environment does not exist!"
+msgstr "Ambiente de preparação não existe!"
+
+#: views/staging-log.php:18
+msgid "Staging environment:"
+msgstr "Ambiente de preparação:"
+
+#: includes/Copy/CreateStagingController.php:298
+msgid "Staging setup failed."
+msgstr "A configuração de preparação falhou."
+
+#: includes/Copy/CreateStagingController.php:534 includes/Copy/CreateStagingController.php:602
+msgid "Staging website created successfully."
+msgstr "Site de preparação criado com sucesso."
 
 #: build/staging/bundle.js:1
 msgid "Switch"
@@ -647,41 +485,181 @@ msgid "Switch to Production"
 msgstr "Mudar para Produção"
 
 #: build/staging/bundle.js:1
-msgid "This will navigate you to the production environment"
-msgstr "Isso o levará para o ambiente de produção"
-
-#: build/staging/bundle.js:1
-msgid "Loading the production environment now."
-msgstr "Carregando o ambiente de produção agora."
-
-#: build/staging/bundle.js:1
-msgid "Switching to the production environment, this should take about a minute."
-msgstr "Mudando para o ambiente de produção. Isso deve levar cerca de um minuto."
-
-#: build/staging/bundle.js:1
 msgid "Switch to Staging"
 msgstr "Mudar para Testes"
 
-#: build/staging/bundle.js:1
-msgid "This will navigate you to the staging environment"
-msgstr "Isso o levará para o ambiente de testes"
-
-#: build/staging/bundle.js:1
-msgid "Loading the staging environment now."
-msgstr "Carregando o ambiente de testes agora."
-
-#: build/staging/bundle.js:1
-msgid "Switching to the staging environment, this should take about a minute."
-msgstr "Mudando para o ambiente de testes. Isso deve levar cerca de um minuto."
+#: includes/Staging.php:1663
+msgid "Switch to an environment you are already in, you cannot."
+msgstr "Você não pode mudar para um ambiente no qual já está."
 
 #: build/staging/bundle.js:1
 msgid "Switching"
 msgstr "Mudando"
 
 #: build/staging/bundle.js:1
-msgid "An unknown error has occurred."
-msgstr "Ocorreu um erro desconhecido."
+msgid "Switching to the production environment, this should take about a minute."
+msgstr "Mudando para o ambiente de produção. Isso deve levar cerca de um minuto."
+
+#: build/staging/bundle.js:1
+msgid "Switching to the staging environment, this should take about a minute."
+msgstr "Mudando para o ambiente de testes. Isso deve levar cerca de um minuto."
+
+#: includes/Copy/CopyEngine.php:279
+msgid "The copy manifest is corrupt; cannot continue safely."
+msgstr "O manifesto de cópias está corrompido; não pode continuar com segurança."
+
+#: includes/Copy/ContentCopyController.php:126
+msgid "The deploy lost its lock to another staging operation and was stopped before changing production. Start the deploy again."
+msgstr "O desdobramento perdeu o travamento para outra operação de preparação e foi interrompido antes de mudar a produção. Iniciar o desdobramento novamente."
+
+#: includes/Copy/ContentCopyController.php:119
+msgid "The deploy was abandoned and timed out. Start it again."
+msgstr "O desdobramento foi abandonado e com tempo de expiração. Inicie novamente."
+
+#: includes/Staging.php:1602
+msgid "The deployment is still running. Please wait and check again shortly."
+msgstr "A implantação ainda está em andamento. Por favor, aguarde e verifique novamente em breve."
+
+#: includes/Staging.php:1248
+msgid "The deployment stopped before it completed. Please try again."
+msgstr "A implantação parou antes de ser concluída. Por favor, tente novamente."
+
+#. translators: %s: must-use plugin directory or file name.
+#: includes/StagingBootstrapCheck.php:374
+#, php-format
+msgid "The must-use plugin \"%s\" caused a fatal error while loading WordPress. Remove it from mu-plugins, then try again."
+msgstr "O plugin obrigatório \"%s\" causou um erro fatal ao carregar o WordPress. Remova do múltiplo plugins e tente novamente."
+
+#. translators: %s: must-use plugin directory or file name.
+#: includes/StagingBootstrapCheck.php:334
+#, php-format
+msgid "The must-use plugin \"%s\" has a code conflict (Cannot redeclare). Remove it from mu-plugins, then try again."
+msgstr "O plugin obrigatório \"%s\" tem um conflito de código (Não é possível redeclarar). Remova do mu-plugins e tente novamente."
+
+#. translators: %s: must-use plugin directory or file name.
+#: includes/StagingBootstrapCheck.php:295
+#, php-format
+msgid "The must-use plugin \"%s\" is not compatible with PHP 8 because it uses create_function(), which was removed. Remove it from mu-plugins, then try again."
+msgstr "O plugin indispensável \"%s\" não é compatível com PHP 8 porque usa create_function(), que foi removido. Remova dos múltiplos plugins e tente novamente."
+
+#. translators: %s: plugin directory name.
+#: includes/StagingBootstrapCheck.php:381
+#, php-format
+msgid "The plugin \"%s\" caused a fatal error while loading WordPress. Deactivate it, or deactivate third-party plugins and switch to a default theme such as Twenty Twenty-Five, then try again."
+msgstr "O plugin \"%s\" causou um erro fatal ao carregar o WordPress. Desative-o, ou desative plugins de terceiros e mude para um tema padrão como Twenty Twenty-Five, então tente novamente."
+
+#. translators: %s: plugin directory name.
+#: includes/StagingBootstrapCheck.php:342
+#, php-format
+msgid "The plugin \"%s\" has a code conflict (Cannot redeclare). Deactivate it, then try again."
+msgstr "O plugin \"%s\" tem um conflito de código (Não é possível redeclarar). Desative e tente novamente."
+
+#. translators: %s: plugin directory name.
+#: includes/StagingBootstrapCheck.php:302
+#, php-format
+msgid "The plugin \"%s\" is not compatible with PHP 8 because it uses create_function(), which was removed. Deactivate it, then try again."
+msgstr "O plugin \"%s\" não é compatível com PHP 8 porque usa create_function(), que foi removido. Desligue-o e tente novamente."
+
+#. translators: 1: plugin or theme that declared the symbol first, 2: plugin or theme that declared it again.
+#: includes/StagingBootstrapCheck.php:317
+#, php-format
+msgid "The plugin or theme \"%1$s\" conflicts with \"%2$s\" (Cannot redeclare). Deactivate or remove one of them, then try again."
+msgstr "O plugin ou tema \"%1$s\" entra em conflito com \"%2$s\" (Não é possível redeclarar). Desative ou remova um deles, então tente novamente."
+
+#: includes/Staging.php:1617
+msgid "The staging operation did not complete, please get in touch with our support."
+msgstr "A operação de preparação não foi concluída, por favor, entre em contato com nosso suporte."
+
+#. translators: %s: theme directory name.
+#: includes/StagingBootstrapCheck.php:366
+#, php-format
+msgid "The theme \"%s\" caused a fatal error while loading WordPress. Deactivate it, or deactivate third-party plugins and switch to a default theme such as Twenty Twenty-Five, then try again."
+msgstr "O tema \"%s\" causou um erro fatal ao carregar o WordPress. Desative ou desative plugins de terceiros e mude para um tema padrão como Twenty Twenty-Five, então tente novamente."
+
+#. translators: %s: theme directory name.
+#: includes/StagingBootstrapCheck.php:326
+#, php-format
+msgid "The theme \"%s\" has a code conflict (Cannot redeclare). Deactivate it, then try again."
+msgstr "O tema \"%s\" tem um conflito de código (Não é possível redeclarar). Desative e tente novamente."
+
+#. translators: %s: theme directory name.
+#: includes/StagingBootstrapCheck.php:287
+#, php-format
+msgid "The theme \"%s\" is not compatible with PHP 8 because it uses create_function(), which was removed. Deactivate it, then try again."
+msgstr "O tema \"%s\" não é compatível com PHP 8 porque usa create_function(), que foi removido. Desabilite-o e tente novamente."
+
+#: build/staging/bundle.js:1
+msgid "This will deploy staging to production and overwrite current production site. Are you sure you want to proceed?"
+msgstr "Isso implantará o ambiente de testes na produção e substituirá o site de produção atual. Tem certeza de que deseja continuar?"
+
+#: build/staging/bundle.js:1
+msgid "This will navigate you to the production environment"
+msgstr "Isso o levará para o ambiente de produção"
+
+#: build/staging/bundle.js:1
+msgid "This will navigate you to the staging environment"
+msgstr "Isso o levará para o ambiente de testes"
+
+#: build/staging/bundle.js:1
+msgid "This will overwrite anything in staging and update it to an exact clone of the current production site. Are you sure you want to proceed?"
+msgstr "Isso substituirá tudo no ambiente de testes e o atualizará como uma cópia exata do site de produção atual. Tem certeza de que deseja continuar?"
+
+#: build/staging/bundle.js:1
+msgid "This will permanently delete staging site. Are you sure you want to proceed? You can recreate another staging site at any time, but any specific changes you've made to this staging site will be lost."
+msgstr "Isso excluirá permanentemente o site de testes. Tem certeza de que deseja continuar? Você pode recriar outro site de testes a qualquer momento, mas quaisquer alterações específicas feitas neste site serão perdidas."
+
+#: includes/Staging.php:988
+msgid "Unable to create the deployment lock directory."
+msgstr "Não foi possível criar o diretório de bloqueio de implantação."
+
+#: includes/Staging.php:1941
+msgid "Unable to execute script (disabled_function)."
+msgstr "Não foi possível executar o script (função desabilitada)."
+
+#: includes/Staging.php:1965
+msgid "Unable to execute script (permission error)."
+msgstr "Não foi possível executar o script (erro de permissão)."
+
+#: includes/Staging.php:1958
+msgid "Unable to initialize WP Filesystem."
+msgstr "Não é possível inicializar o WP Filesystem."
+
+#: includes/Staging.php:996
+msgid "Unable to open the deployment lock file."
+msgstr "Não foi possível abrir o arquivo de bloqueio de implantação."
+
+#: includes/Staging.php:1357
+msgid "Unable to start the deployment process."
+msgstr "Não foi possível iniciar o processo de implantação."
+
+#: includes/Staging.php:2021
+msgid "Unable to store the staging authentication token. A persistent object cache may be out of sync with the database, or the database is not accepting writes."
+msgstr "Não é possível armazenar o token de autenticação de staging. Um cache de objetos persistente pode estar fora de sincronia com o banco de dados, ou o banco de dados não está aceitando escritas."
+
+#: includes/Staging.php:712
+msgid "Unsupported content copy type."
+msgstr "Tipo de texto de conteúdo não suportado."
+
+#: includes/Copy/CloneStagingController.php:494 includes/Copy/CloneStagingController.php:560
+msgid "Website cloned successfully."
+msgstr "Site clonado com sucesso."
+
+#: includes/StagingBootstrapCheck.php:358
+msgid "WordPress could not start because of a fatal error in a plugin or theme. Deactivate third-party plugins and switch to a default theme such as Twenty Twenty-Five, then try again."
+msgstr "O WordPress não conseguiu iniciar por causa de um erro fatal em um plugin ou tema. Desative plugins de terceiros e mude para um tema padrão como o Twenty Twenty-Five, então tente novamente."
 
 #: build/staging/bundle.js:1
 msgid "Working…"
 msgstr "Trabalhando..."
+
+#: build/staging/bundle.js:1
+msgid "You don't have a staging site yet."
+msgstr "Você ainda não tem um site de testes."
+
+#: includes/Staging.php:1641
+msgid "You must switch to the production environment before destroying staging."
+msgstr "Você deve mudar para o ambiente de produção antes de excluir o ambiente de testes."
+
+#: build/staging/bundle.js:1
+msgid "Your production site is currently being cloned to staging in the background. Please refresh shortly to check its status."
+msgstr "Seu local de produção está atualmente sendo clonado para o staging em segundo plano. Por favor, atualize em breve para verificar seu status."
