@@ -242,6 +242,28 @@ assert_contains "$db_log" "copy_triggers" "triggers copied"
 assert_contains "$db_log" "rename_prefixed_keys_to_staging" "prefixed keys renamed"
 assert_contains "$db_log" "user meta update 7 session_tokens" "session tokens restored"
 
+echo "== failed constraint lookup preserves existing staging in both clone flows =="
+lookup_failure_case() {
+  _nfd_reserved_constraint_names() { echo "partial_result"; return 1; }
+  if [ "$flow" = "clone" ]; then
+    clone
+  else
+    db_case
+  fi
+}
+for flow in clone clone_staging_db; do
+  lookup_out=$(run_in_sandbox "$flow" lookup_failure_case || true)
+  assert_contains "$lookup_out" '"status":"error"' "$flow stops on lookup failure"
+  assert_file_exists "$TMP_ROOT/$flow/prod/staging/4242/wp-config.php" "$flow preserves staging files"
+  assert_file_absent "$TMP_ROOT/$flow/prod/staging/4242/.export-sql" "$flow removes staging dump"
+  assert_file_absent "$TMP_ROOT/$flow/prod/nfd-private/copy-clone/.export-sql" "$flow removes private dump"
+  if grep -Eq 'drop_views_and_tables|wp db import|option delete' "$TMP_ROOT/$flow/stub.log"; then
+    fail "$flow changed staging after a failed lookup"
+  else
+    ok "$flow left staging tables and options alone"
+  fi
+done
+
 echo "== clone_staging_finalize promotes -new, writes marker, releases lock, discards -old =="
 finalize_case() {
   lock_check "abcdef0123456789abcdef0123456789"

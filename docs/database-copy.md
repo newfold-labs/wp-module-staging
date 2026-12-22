@@ -33,8 +33,8 @@ through the client:
    datetimes copy verbatim.
 3. **Triggers** are dumped and applied last — after the data — so they do not fire during the copy.
 
-`deploy_db` (staging → production) additionally takes a compressed backup of production first and
-rolls back to it if the deploy fails.
+`deploy_db` (staging → production) additionally takes a compressed backup of production first.
+Rollback is enabled only when the deploy starts replacing production tables.
 
 ## Constraint names
 
@@ -44,8 +44,14 @@ the schema, create and clone (including their stepped flows) check existing name
 production connection and rename the **copy** to `staging_views_chk_1_1` if that name is free.
 The check expression and the production table stay unchanged.
 
-If the metadata query fails, the staging log records a warning. The module still checks for
-duplicates within the dump, but a conflict with an existing `CHECK` can cause MySQL error 3822.
+The module reads reserved names from a temporary file so large schemas do not hit the operating
+system's environment size limit. If the metadata query fails, even after returning partial results,
+the operation stops before import. Clone and database deploy prepare the schema before dropping
+existing views or tables. A failed lookup therefore requires no restore.
+
+Run `bash tests/mysql/test-check-constraints.sh` as a non-root user with MySQL 8.0.16+ server
+and client binaries on `PATH`. The test starts a disposable socket-only server, reproduces error
+3822, imports the normalized schema and verifies that the copied `CHECK` still rejects invalid JSON.
 
 ## Tuning (environment variables)
 

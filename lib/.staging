@@ -1068,24 +1068,29 @@ normalize_fk_names() {
   local log_step="$2"
   local name_prefix="${3:-}"
   local wp_path="${4:-}"
-  local tmp_err reserved
-  tmp_err=$(mktemp)
-  if ! reserved=$(_nfd_reserved_constraint_names "$wp_path"); then
-    log "WARN" "$log_step" "Unable to read existing constraint names; checking only names in the SQL dump."
-    reserved=""
+  local tmp_err reserved_file fk_status=0
+  # Check the query status before touching the dump. A partial result is not safe
+  # to use, and a large result can exceed the OS limit for one environment string.
+  reserved_file=$(mktemp) || return 1
+  if ! _nfd_reserved_constraint_names "$wp_path" > "$reserved_file"; then
+    rm -f "$reserved_file"
+    log "ERROR" "$log_step" "Unable to read existing constraint names; aborting schema import."
+    return 1
   fi
+  tmp_err=$(mktemp) || { rm -f "$reserved_file"; return 1; }
 
-  set +e
-  NFD_FK_PREFIX="$name_prefix" NFD_EXISTING_CONSTRAINTS="$reserved" perl -0777 -i -pe '
+  NFD_FK_PREFIX="$name_prefix" perl -0777 -i -pe '
     BEGIN {
       our %seen = ();
       our $prefix = $ENV{NFD_FK_PREFIX} // "";
       our $max_len = 64;
-      for my $line (split /\n/, $ENV{NFD_EXISTING_CONSTRAINTS} // "") {
-        my $c = $line;
+      local $/ = "\n";
+      local $! = 0;
+      while (defined(my $c = <STDIN>)) {
         $c =~ s/^\s+|\s+$//g;
         $seen{lc $c} = 1 if length $c;
       }
+      die "Cannot read reserved constraint names: $!" if $!;
     }
     s/\bCONSTRAINT\s+(?:`([^`]+)`|([A-Za-z0-9_]+))(?=\s*(?:FOREIGN\s+KEY|UNIQUE(?:\s+KEY)?|CHECK)\b)/do {
       my $base = defined $1 ? $1 : $2;
@@ -1106,9 +1111,8 @@ normalize_fk_names() {
       $seen{lc $name} = 1;
       "CONSTRAINT `$name`";
     }/gei
-  ' "$sql_file" 2>"$tmp_err"
-  local fk_status=$?
-  set -e
+  ' "$sql_file" <"$reserved_file" 2>"$tmp_err" || fk_status=$?
+  rm -f "$reserved_file"
 
   if [ $fk_status -ne 0 ]; then
     if [ -s "$tmp_err" ]; then
@@ -3820,11 +3824,9 @@ sso_production() {
 clone() {
   cd "$PRODUCTION_DIR" || error 'Unable to move to production directory.'
   # Clone re-clones production into the EXISTING staging site, so use that site's actual table
-  # prefix (new "st_..." or legacy "staging_..."), not a freshly computed one. Resolve it before the
-  # error trap so delete_temp_staging cleans up the right tables on failure.
+  # prefix (new "st_..." or legacy "staging_..."), not a freshly computed one.
   STAGING_PREFIX=$(read_staging_prefix)
   log "INFO" "clone" "[STEP] Staging table prefix: ${DB_PREFIX} -> ${STAGING_PREFIX}"
-  trap 'delete_temp_staging 5 "Clone failed unexpectedly."' ERR
 
   log "DEBUG" "clone:before_get_sessions" "About to fetch session tokens if user ID is set"
   if [ "0" != "$USER_ID" ]; then
@@ -3840,12 +3842,11 @@ clone() {
     fi
   fi
 
-  # Drop views and tables
-  drop_views_and_tables "$STAGING_DIR"
   # Export SCHEMA ONLY (no row data, no triggers) via the dump binary directly; the dump is a few
   # KB. Row data is copied server-side below. Triggers are copied last so they do not fire during
   # the data copy.
   if ! dump_schema_only "$STAGING_DIR/.export-sql" "clone:db_export" "$PRODUCTION_DIR" "$PRODUCTION_TABLES"; then
+    rm -f "$STAGING_DIR/.export-sql"
     error "Unable to export database schema."
   fi
 
@@ -3853,15 +3854,20 @@ clone() {
   log "INFO" "clone:rewrite_prefix" "Rewriting table prefixes in schema dump"
   if ! rewrite_dump_prefixes "$STAGING_DIR/.export-sql" "$DB_PREFIX" "$STAGING_PREFIX" "staging_" 1 "$PRODUCTION_TABLES"; then
     log "ERROR" "clone:rewrite_prefix" "Unable to update database prefix."
-    delete_temp_staging 2 "Unable to update database prefix."
+    rm -f "$STAGING_DIR/.export-sql"
+    error "Unable to update database prefix."
   fi
 
   log "INFO" "clone:normalize_constraint" "Normalizing/uniquifying constraint names for staging"
   if ! normalize_fk_names "$STAGING_DIR/.export-sql" "clone:normalize_constraint" "staging_" "$PRODUCTION_DIR"; then
     log "ERROR" "clone:normalize_constraint" "Unable to normalize constraint names."
-    delete_temp_staging 2 "Unable to normalize constraint names."
+    rm -f "$STAGING_DIR/.export-sql"
+    error "Unable to normalize constraint names."
   fi
 
+  # Do not arm destructive cleanup or remove the existing site until the dump is ready.
+  trap 'delete_temp_staging 5 "Clone failed unexpectedly."' ERR
+  drop_views_and_tables "$STAGING_DIR"
   cd "$STAGING_DIR" || delete_temp_staging 5 "Unable to move to staging directory."
   local import_charset
   import_charset=$(resolve_db_charset "$STAGING_DIR")
@@ -4028,9 +4034,6 @@ clone_staging_db() {
     clone_db_fail "SQL export file not found."
   fi
 
-  log "INFO" "clone_staging_db" "[STEP] Drop existing staging views and tables."
-  drop_views_and_tables "$STAGING_DIR"
-
   log "INFO" "clone_staging_db" "[STEP] Rewrite prefixes and normalize constraints."
   if ! rewrite_dump_prefixes "$export_sql" "$DB_PREFIX" "$STAGING_PREFIX" "staging_" 1 "$PRODUCTION_TABLES"; then
     log "ERROR" "clone_staging_db:rewrite_prefix" "Unable to update database prefix."
@@ -4041,6 +4044,8 @@ clone_staging_db() {
     clone_db_fail "Unable to normalize constraint names."
   fi
 
+  log "INFO" "clone_staging_db" "[STEP] Drop existing staging views and tables."
+  drop_views_and_tables "$STAGING_DIR"
   cd "$STAGING_DIR" || clone_db_fail 'Unable to move to staging directory.'
   local import_charset
   import_charset=$(resolve_db_charset "$STAGING_DIR")
@@ -4371,7 +4376,7 @@ deploy_db() {
   # Resolve the staging site's actual table prefix (new "st_..." or legacy "staging_..."); it is the
   # source prefix for the staging->production rewrite below. rewrite_dump_prefixes asserts every
   # rewritten statement names a production-prefixed table, so a wrong prefix here fails safe (the
-  # deploy aborts and production is restored from backup) rather than touching the wrong tables.
+  # deploy aborts before the drop) rather than touching the wrong tables.
   STAGING_PREFIX=$(read_staging_prefix)
   log "INFO" "deploy_db" "Staging table prefix: ${STAGING_PREFIX} -> ${DB_PREFIX}"
 
@@ -4380,15 +4385,16 @@ deploy_db() {
 
   TIMESTAMP=$(date +%s)
   COMPRESSED_BACKUP=""
-  RESTORED=0
+  ROLLBACK_NEEDED=0
 
   # Trap for automatic rollback in case of unexpected exit
   _on_exit() {
     rc=$?
-    if [ $rc -ne 0 ] && [ "$RESTORED" -eq 0 ]; then
+    if [ $rc -ne 0 ] && [ "$ROLLBACK_NEEDED" -eq 1 ]; then
       log "INFO" "deploy_db" "Unexpected exit (code $rc), performing rollback."
       _restore_db_from_backup "$COMPRESSED_BACKUP"
-      RESTORED=1
+    elif [ "$ROLLBACK_NEEDED" -eq 0 ]; then
+      rm -f "$COMPRESSED_BACKUP"
     fi
     rm -f "$STAGING_DIR/.export-sql"
     trap - EXIT
@@ -4403,17 +4409,16 @@ deploy_db() {
   fail_and_exit() {
     local msg="$1"
     log "ERROR" "deploy_db" "$msg"
-    if [ "$RESTORED" -eq 0 ]; then
+    # This path handles its own rollback. Do not let _on_exit retry it or replace
+    # the specific failure with a duplicate "Unable to import database" error.
+    trap cleanup EXIT
+    if [ "$ROLLBACK_NEEDED" -eq 1 ]; then
       log "INFO" "deploy_db" "Triggering rollback from backup due to failure."
       _restore_db_from_backup "$COMPRESSED_BACKUP"
-      RESTORED=1
     else
-      log "DEBUG" "deploy_db" "Rollback already performed, skipping."
+      rm -f "$COMPRESSED_BACKUP"
     fi
     rm -f "$STAGING_DIR/.export-sql"
-    # Restore global cleanup trap before error() calls exit 1, so _on_exit does not fire on a
-    # handled failure and overwrite the real error with a duplicate "Unable to import database".
-    trap cleanup EXIT
     error "$msg"
   }
 
@@ -4428,7 +4433,6 @@ deploy_db() {
   log "INFO" "deploy_db" "Backing up production database"
   COMPRESSED_BACKUP=$(mktemp "$PRODUCTION_DIR/nfd-private/db_backup_before_deploy_${TIMESTAMP}_XXXXXXXX.sql.gz" 2>/dev/null)
   if [ -z "$COMPRESSED_BACKUP" ]; then
-    RESTORED=1
     fail_and_exit "Unable to create the production backup file; aborting before any change to production."
   fi
   # Prefer mysqldump/mariadb-dump directly with --skip-lock-tables --no-tablespaces (matching
@@ -4447,8 +4451,7 @@ deploy_db() {
     backup_dfile=$(_nfd_mysql_defaults_file)
     if [ -z "$backup_dfile" ]; then
       log "ERROR" "deploy_db" "Unable to create DB defaults file for production backup."
-      rm -f "$backup_err" "$COMPRESSED_BACKUP"
-      RESTORED=1
+      rm -f "$backup_err"
       fail_and_exit "Production backup failed or is unreadable; aborting before any change to production."
     fi
     local -a backup_tbls=()
@@ -4479,7 +4482,6 @@ deploy_db() {
   # nothing to roll back to. Check the whole pipeline, that the archive is intact, and that it
   # actually decompresses to something -- an export that exits 0 but writes nothing still yields a
   # valid 20-byte archive. head -c bounds the decompression so this stays cheap on a large dump.
-  # Nothing has been dropped at this point, so RESTORED is set first to skip a pointless restore.
   # Require an actual table in the archive, not just bytes: mysqldump writes ~50 bytes of header
   # before anything else, so a dump that produced no tables at all still decompressed to something.
   # head bounds the work on a large dump.
@@ -4498,39 +4500,20 @@ deploy_db() {
       backup_err_msg=$(head -c 1024 "$backup_err" 2>/dev/null | tr '\r\n' '  ')
     fi
     log "ERROR" "deploy_db" "Production backup verification failed (status=$BACKUP_STATUS, size=${BACKUP_SIZE:-0}, gzip_ok=$BACKUP_GZIP_OK, has_table=${BACKUP_HEAD_BYTES:-0}${backup_err_msg:+, stderr=$backup_err_msg})"
-    rm -f "$backup_err" "$COMPRESSED_BACKUP"
-    RESTORED=1
+    rm -f "$backup_err"
     fail_and_exit "Production backup failed or is unreadable; aborting before any change to production."
   fi
   rm -f "$backup_err"
   log "INFO" "deploy_db" "Production backup written (${BACKUP_SIZE:-0} bytes)."
 
-  # 2. Drop views/tables (best effort)
-  log "INFO" "deploy_db" "Dropping existing views and tables in production (best-effort)"
-  drop_views_and_tables "$PRODUCTION_DIR"
-
-  # --- Custom cleanup for staging prefix ---
-  # Best-effort removal of a few options that must not overwrite production on deploy. Gated on the
-  # default production prefix, as before; the staging options table is addressed by the resolved
-  # staging prefix (e.g. "st_options" or legacy "staging_wp_options") instead of a hardcoded name.
-  if [[ "${DB_PREFIX}" == "wp_" ]]; then
-      if [[ "$STAGING_DIR" != "" ]]; then
-        log "INFO" "deploy_db:cleanup" "Cleaning specific options from ${STAGING_PREFIX}options"
-        wp db query "DELETE FROM \`${STAGING_PREFIX}options\` WHERE option_name IN ('wp_page_for_privacy_policy','wp_attachment_pages_enabled','wp_force_deactivated_plugins', 'wp_smush_api_auth');" --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet
-      fi
-  fi
-
-
-    # 3. Export staging SCHEMA ONLY (no data, no triggers). Row data is copied server-side below;
+    # 2. Export staging SCHEMA ONLY (no data, no triggers). Row data is copied server-side below;
     #    reimporting a full dump into production used to stream the whole DB through the client and
     #    trip the host MySQL abuse throttle on larger sites (RCA: DEVSUP-149696).
     log "INFO" "deploy_db" "Exporting staging database schema"
-    STAGING_TABLES=$(wp db tables --all-tables-with-prefix --format=csv --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet 2>/dev/null)
     # A failed/empty table lookup must not fall through to dumping the whole shared database (which
-    # would pull production tables into the prefix-rewrite + import). Abort; production is restored
-    # from the backup taken above.
-    if [ -z "$STAGING_TABLES" ]; then
-      fail_and_exit "Unable to list staging tables to deploy; aborting (production restored from backup)."
+    # would pull production tables into the prefix-rewrite + import).
+    if ! STAGING_TABLES=$(wp db tables --all-tables-with-prefix --format=csv --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet 2>/dev/null) || [ -z "$STAGING_TABLES" ]; then
+      fail_and_exit "Unable to list staging tables to deploy; aborting before any change to production."
     fi
     # Schema-only dump of the STAGING tables via the dump binary directly (wp db export drops
     # valueless flags). Row data is copied server-side after the schema import.
@@ -4538,7 +4521,7 @@ deploy_db() {
       fail_and_exit "Unable to export database from staging."
     fi
 
-    # 4. Rewrite staging -> production prefixes (and strip DEFINER) in the schema dump.
+    # 3. Rewrite staging -> production prefixes (and strip DEFINER) in the schema dump.
     log "INFO" "deploy_db" "Replacing staging prefixes in schema SQL"
     if ! rewrite_dump_prefixes "$STAGING_DIR/.export-sql" "${STAGING_PREFIX}" "${DB_PREFIX}" "prod_" 1 "$STAGING_TABLES"; then
       fail_and_exit "Unable to update prefix in staging SQL."
@@ -4547,6 +4530,18 @@ deploy_db() {
     log "INFO" "deploy_db" "Normalizing/uniquifying constraint names for production"
     if ! normalize_fk_names "$STAGING_DIR/.export-sql" "deploy_db" "prod_" "$PRODUCTION_DIR"; then
       fail_and_exit "Unable to normalize constraint names."
+    fi
+
+    # 4. Only arm rollback once production can actually change. Restoring a backup
+    # on a lookup failure would itself overwrite live data.
+    log "INFO" "deploy_db" "Dropping existing views and tables in production (best-effort)"
+    ROLLBACK_NEEDED=1
+    drop_views_and_tables "$PRODUCTION_DIR"
+
+    # Remove staging options that must not overwrite production during the row copy.
+    if [[ "$DB_PREFIX" == "wp_" && -n "$STAGING_DIR" ]]; then
+      log "INFO" "deploy_db:cleanup" "Cleaning specific options from ${STAGING_PREFIX}options"
+      wp db query "DELETE FROM \`${STAGING_PREFIX}options\` WHERE option_name IN ('wp_page_for_privacy_policy','wp_attachment_pages_enabled','wp_force_deactivated_plugins', 'wp_smush_api_auth');" --path="$STAGING_DIR" --skip-themes --skip-plugins --quiet
     fi
 
     # 5. Import staging SCHEMA into production (tiny).
@@ -4622,7 +4617,7 @@ deploy_db() {
     fi
 
   # Success: disable automatic rollback; restore global cleanup (releases staging lock on exit)
-  RESTORED=1
+  ROLLBACK_NEEDED=0
   trap cleanup EXIT
 
   log "SUCCESS" "deploy_db:end" "Database deployed successfully."

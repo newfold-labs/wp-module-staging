@@ -316,7 +316,7 @@ assert_contains "$db_log" "copy_table_data_server_side" "server-side table copy 
 assert_contains "$db_log" "copy_triggers" "trigger copy ran"
 assert_contains "$db_log" "rename_prefixed_keys_to_staging" "prefixed key rename ran"
 
-echo "== create_staging_db warns if the constraint lookup fails =="
+echo "== create_staging_db stops before import if the constraint lookup fails =="
 lookup_failure_case() {
   wp() {
     case "${3:-}" in
@@ -326,8 +326,13 @@ lookup_failure_case() {
   }
   db_case
 }
-lookup_out=$(run_in_sandbox lookup_failure lookup_failure_case)
-assert_contains "$lookup_out" '"status":"success"' "failed lookup still allows in-dump normalization"
+lookup_out=$(run_in_sandbox lookup_failure lookup_failure_case || true)
+assert_contains "$lookup_out" '"status":"error"' "failed lookup aborts create"
+if grep -q 'wp db import' "$TMP_ROOT/lookup_failure/stub.log"; then
+  fail "create must not import after a failed lookup"
+else
+  ok "create skipped import after a failed lookup"
+fi
 assert_contains "$(cat "$TMP_ROOT/lookup_failure/staging.log")" 'Unable to read existing constraint names' "failed lookup is logged"
 
 echo "== create_staging_finalize configures staging, writes finalized marker, and releases lock =="
