@@ -94,6 +94,16 @@ case "$1 $2" in
     echo "6.7.2"
     exit 0
     ;;
+  "db query")
+    case "${3:-}" in
+      *"information_schema.TABLE_CONSTRAINTS"*) echo "staging_wp_abc_options_chk_1" ;;
+    esac
+    exit 0
+    ;;
+  "db import")
+    cat "$3" >> "$STUB_LOG"
+    exit 0
+    ;;
   "user meta")
     if [ "${3:-}" = "get" ]; then
       echo '{"tok":{"expiration":9999999999}}'
@@ -125,7 +135,7 @@ EOF
     DB_PASS="test_pass"
     DB_HOST="localhost"
     DB_PREFIX="wp_abc_"
-    PRODUCTION_TABLES="wp_abc_options wp_abc_posts"
+    PRODUCTION_TABLES="wp_abc_options,wp_abc_posts"
     NFD_STAGING_ENV="production"
     LOG_FILE="$case_dir/staging.log"
 
@@ -141,14 +151,6 @@ EOF
     }
     drop_views_and_tables() {
       echo "drop_views_and_tables $*" >> "$STUB_LOG"
-      return 0
-    }
-    rewrite_dump_prefixes() {
-      echo "rewrite_dump_prefixes $*" >> "$STUB_LOG"
-      return 0
-    }
-    normalize_fk_names() {
-      echo "normalize_fk_names $*" >> "$STUB_LOG"
       return 0
     }
     resolve_db_charset() {
@@ -220,7 +222,7 @@ assert_contains "$setup_log" "--skip-content" "core download passes --skip-conte
 echo "== clone_staging_db preserves sessions, drops/imports schema, copies data/triggers, removes dump, writes db-done, keeps lock =="
 db_case() {
   lock_check "abcdef0123456789abcdef0123456789"
-  printf 'CREATE TABLE `wp_abc_options` (id INT);\n' > "$PRODUCTION_DIR/nfd-private/copy-clone/.export-sql"
+  printf 'CREATE TABLE `wp_abc_options` (data LONGTEXT, CONSTRAINT `staging_wp_abc_options_chk_1` CHECK (json_valid(`data`)));\n' > "$PRODUCTION_DIR/nfd-private/copy-clone/.export-sql"
   clone_staging_db "clone_staging_db" "tok" "$PRODUCTION_DIR" "$STAGING_DIR" "$PRODUCTION_URL" "$STAGING_URL" "7" "bh" "bh" "BH" "abcdef0123456789abcdef0123456789"
   echo "KEEP=$STAGING_LOCK_KEEP"
 }
@@ -234,6 +236,7 @@ assert_file_exists "$TMP_ROOT/db_ok/prod/nfd-private/nfd-staging-command.lock" "
 db_log=$(cat "$TMP_ROOT/db_ok/stub.log")
 assert_contains "$db_log" "user meta get 7 session_tokens" "session tokens read before drop"
 assert_contains "$db_log" "drop_views_and_tables" "existing staging tables dropped"
+assert_contains "$db_log" 'CONSTRAINT `staging_wp_abc_options_chk_1_1` CHECK (json_valid(`data`))' "clone renames the conflicting CHECK and keeps its expression"
 assert_contains "$db_log" "copy_table_data_server_side" "server-side table copy ran"
 assert_contains "$db_log" "copy_triggers" "triggers copied"
 assert_contains "$db_log" "rename_prefixed_keys_to_staging" "prefixed keys renamed"

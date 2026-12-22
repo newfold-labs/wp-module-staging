@@ -2,7 +2,7 @@
 name: wp-module-staging
 title: Database copy
 description: How create/clone/deploy copy the database, and the environment variables that tune it.
-updated: 2026-10-05
+updated: 2026-12-22
 ---
 
 # Database copy
@@ -35,6 +35,17 @@ through the client:
 
 `deploy_db` (staging → production) additionally takes a compressed backup of production first and
 rolls back to it if the deploy fails.
+
+## Constraint names
+
+MySQL requires `CHECK` names to be unique across the database, even on tables with different
+prefixes. A production table can already own a name like `staging_views_chk_1`. Before importing
+the schema, create and clone (including their stepped flows) check existing names through the
+production connection and rename the **copy** to `staging_views_chk_1_1` if that name is free.
+The check expression and the production table stay unchanged.
+
+If the metadata query fails, the staging log records a warning. The module still checks for
+duplicates within the dump, but a conflict with an existing `CHECK` can cause MySQL error 3822.
 
 ## Tuning (environment variables)
 

@@ -140,10 +140,15 @@ WPCONF
     exit 0
     ;;
   "db import")
+    cat "$3" >> "$STUB_LOG"
     exit 0
     ;;
   "db query")
     case "${3:-}" in
+      *"information_schema.TABLE_CONSTRAINTS"*)
+        echo "staging_wp_abc_options_chk_1"
+        exit 0
+        ;;
       *"information_schema.views"*)
         echo "st_abc_custom_view"
         exit 0
@@ -212,7 +217,7 @@ EOF
     DB_PASS="test_pass"
     DB_HOST="localhost"
     DB_PREFIX="wp_abc_"
-    PRODUCTION_TABLES="wp_abc_options wp_abc_posts"
+    PRODUCTION_TABLES="wp_abc_options,wp_abc_posts"
     NFD_STAGING_ENV="production"
     LOG_FILE="$case_dir/staging.log"
 
@@ -226,14 +231,6 @@ EOF
     dump_schema_only() {
       echo "dump_schema_only $*" >> "$STUB_LOG"
       printf 'CREATE TABLE `wp_abc_options` (id INT);\n' > "$1"
-      return 0
-    }
-    rewrite_dump_prefixes() {
-      echo "rewrite_dump_prefixes $*" >> "$STUB_LOG"
-      return 0
-    }
-    normalize_fk_names() {
-      echo "normalize_fk_names $*" >> "$STUB_LOG"
       return 0
     }
     resolve_db_charset() {
@@ -301,7 +298,8 @@ db_case() {
   lock_check "abcdef0123456789abcdef0123456789"
   mkdir -p "$STAGING_DIR"
   printf '<?php\n$table_prefix = '\''st_abc_'\'';\n' > "$STAGING_DIR/wp-config.php"
-  printf 'CREATE TABLE `wp_abc_options` (id INT);\n' > "$PRODUCTION_DIR/nfd-private/copy-create/.export-sql"
+  # Production already owns a staging-prefixed CHECK name (MySQL error 3822).
+  printf 'CREATE TABLE `wp_abc_options` (data LONGTEXT, CONSTRAINT `staging_wp_abc_options_chk_1` CHECK (json_valid(`data`)));\n' > "$PRODUCTION_DIR/nfd-private/copy-create/.export-sql"
   create_staging_db "create_staging_db" "tok" "$PRODUCTION_DIR" "$STAGING_DIR" "$PRODUCTION_URL" "$STAGING_URL" "1" "bh" "bh" "BH" "abcdef0123456789abcdef0123456789"
   echo "KEEP=$STAGING_LOCK_KEEP"
 }
@@ -313,9 +311,24 @@ assert_file_exists "$TMP_ROOT/db_ok/prod/nfd-private/copy-create/db-done" "db-do
 assert_eq "abcdef0123456789abcdef0123456789" "$(cat "$TMP_ROOT/db_ok/prod/nfd-private/copy-create/db-done")" "db-done marker carries job lock token"
 assert_file_exists "$TMP_ROOT/db_ok/prod/nfd-private/nfd-staging-command.lock" "staging lock kept after db exit"
 db_log=$(cat "$TMP_ROOT/db_ok/stub.log")
+assert_contains "$db_log" 'CONSTRAINT `staging_wp_abc_options_chk_1_1` CHECK (json_valid(`data`))' "create renames the conflicting CHECK and keeps its expression"
 assert_contains "$db_log" "copy_table_data_server_side" "server-side table copy ran"
 assert_contains "$db_log" "copy_triggers" "trigger copy ran"
 assert_contains "$db_log" "rename_prefixed_keys_to_staging" "prefixed key rename ran"
+
+echo "== create_staging_db warns if the constraint lookup fails =="
+lookup_failure_case() {
+  wp() {
+    case "${3:-}" in
+      *"information_schema.TABLE_CONSTRAINTS"*) return 1 ;;
+    esac
+    command wp "$@"
+  }
+  db_case
+}
+lookup_out=$(run_in_sandbox lookup_failure lookup_failure_case)
+assert_contains "$lookup_out" '"status":"success"' "failed lookup still allows in-dump normalization"
+assert_contains "$(cat "$TMP_ROOT/lookup_failure/staging.log")" 'Unable to read existing constraint names' "failed lookup is logged"
 
 echo "== create_staging_finalize configures staging, writes finalized marker, and releases lock =="
 finalize_case() {
