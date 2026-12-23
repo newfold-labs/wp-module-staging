@@ -310,8 +310,8 @@ assert_not_contains "$LOG3" "Unable to import database" "no duplicate Unable to 
 assert_not_contains "$STUB3" "drop_views_and_tables" "production tables are not dropped on header-only backup"
 assert_contains "$RESULT3" "Production backup failed or is unreadable" "deploy result JSON keeps backup failure message"
 
-# --- Test 4: Later fail_and_exit triggers rollback AND preserves the specific error message ---
-echo "== deploy_db later failure rolls back and preserves its error message =="
+# --- Test 4: Preflight must not touch production; later failures must roll back. ---
+echo "== deploy_db rolls back only after production changes start =="
 CASE4="$TMP_ROOT/case4"
 setup_sandbox "$CASE4"
 
@@ -338,7 +338,8 @@ esac
 EOF
 chmod +x "$CASE4/bin/wp"
 
-OUT4=$(
+deploy_failure_case() (
+  local failure="$1"
   export PATH="$CASE4/bin:$PATH"
   export STUB_LOG="$CASE4/stub.log"
   export NFD_DEPLOY_COMMAND="deploy_db"
@@ -359,25 +360,45 @@ OUT4=$(
   LOG_FILE="$CASE4/prod/nfd-private/nfd-staging.log"
 
   drop_views_and_tables() { echo "drop_views_and_tables $*" >> "$STUB_LOG"; }
-  dump_schema_only() { echo "dump_schema_only $*" >> "$STUB_LOG"; return 1; }
+  dump_schema_only() {
+    [ "$failure" != "export" ] || return 1
+    printf 'CREATE TABLE `st_options` (id INT);\n' > "$1"
+  }
+  _nfd_reserved_constraint_names() { [ "$failure" != "lookup" ]; }
+  copy_table_data_server_side() { return 1; }
   resync_cached_options() { echo "resync_cached_options" >> "$STUB_LOG"; }
   release_staging_lock() { echo "release_staging_lock" >> "$STUB_LOG"; }
 
   deploy_db
 )
+OUT4=$(deploy_failure_case export)
+assert_contains "$OUT4" "Unable to export database from staging." "schema export failure is reported"
+assert_not_contains "$(cat "$CASE4/stub.log")" "drop_views_and_tables" "failed export preserves production"
+
+OUT4=$(deploy_failure_case lookup)
+STUB4="$(cat "$CASE4/stub.log")"
+assert_contains "$OUT4" "Unable to normalize constraint names." "constraint lookup failure aborts deploy"
+assert_not_contains "$STUB4" "drop_views_and_tables" "lookup failure leaves production intact"
+assert_not_contains "$STUB4" "DELETE FROM" "lookup failure leaves staging options intact"
+assert_not_contains "$STUB4" "db import" "no import or rollback before production changes"
+assert_eq "0" "$(find "$CASE4/prod/nfd-private" -name 'db_backup_before_deploy_*' | wc -l | tr -d ' ')" "unused preflight backup removed"
+: > "$CASE4/stub.log"
+: > "$CASE4/prod/nfd-private/nfd-staging.log"
+
+OUT4=$(deploy_failure_case copy)
 RC4=$?
 LOG4="$(cat "$CASE4/prod/nfd-private/nfd-staging.log" 2>/dev/null || true)"
 STUB4="$(cat "$CASE4/stub.log")"
 RESULT4="$(cat "$CASE4/prod/nfd-private/nfd-staging-deploy-result.json" 2>/dev/null || true)"
 OP_FAILED_COUNT4=$(printf '%s\n' "$LOG4" | grep -c '\[ERROR\] \[operation_failed\]' || true)
 
-assert_eq "1" "$RC4" "deploy_db exits 1 when schema export fails"
+assert_eq "1" "$RC4" "deploy_db exits 1 when row copy fails"
 assert_contains "$LOG4" "Triggering rollback from backup due to failure." "rollback is triggered on later failure"
 assert_contains "$LOG4" "Database restored successfully from backup." "rollback restores from backup"
-assert_contains "$OUT4" "Unable to export database from staging." "stdout reports actual schema export failure"
+assert_contains "$OUT4" "Unable to copy staging table data into production." "stdout reports actual copy failure"
 assert_not_contains "$OUT4" "Unable to import database" "stdout does not emit duplicate Unable to import database"
 assert_eq "1" "$OP_FAILED_COUNT4" "log has exactly one operation_failed entry on later failure"
-assert_contains "$RESULT4" "Unable to export database from staging." "deploy result JSON preserves actual failure message"
+assert_contains "$RESULT4" "Unable to copy staging table data into production." "deploy result JSON preserves actual failure message"
 assert_not_contains "$RESULT4" "Unable to import database" "deploy result JSON is not overwritten by _on_exit"
 assert_contains "$STUB4" "resync_cached_options" "cleanup resyncs cached options on failure exit"
 
@@ -460,6 +481,7 @@ if [[ "${1:-}" == --exec=* ]]; then
 fi
 case "$1 $2" in
   "eval "*) echo "utf8mb4"; exit 0 ;;
+  "db tables") echo "st_options"; exit 0 ;;
   "db import") cat >/dev/null; exit 0 ;;
   *) exit 0 ;;
 esac
@@ -486,6 +508,7 @@ OUT6=$(
   PRODUCTION_TABLES="wp_options"
   LOG_FILE="$CASE6/prod/nfd-private/nfd-staging.log"
 
+  dump_schema_only() { printf 'CREATE TABLE `st_options` (id INT);\n' > "$1"; }
   drop_views_and_tables() { exit 1; }
   resync_cached_options() { echo "resync_cached_options" >> "$STUB_LOG"; }
   release_staging_lock() { echo "release_staging_lock" >> "$STUB_LOG"; }

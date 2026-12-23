@@ -267,6 +267,20 @@ else
 fi
 rm -f "$DUMP5"
 
+echo "== normalize_fk_names: reserved names larger than the process environment limit =="
+DUMP6="$(mktemp)"
+printf 'CONSTRAINT `views_chk_1` CHECK (id > 0)\n' > "$DUMP6"
+wp() {
+  # Put the collision last so a truncated result cannot pass.
+  awk 'BEGIN { for (i=1; i<=50000; i++) print "staging_analytics_views_check_" i; print "staging_views_chk_1" }'
+}
+if normalize_fk_names "$DUMP6" "test" "staging_" "$PRODUCTION_DIR"; then
+  assert_contains "large lookup reserves its final name" "$(cat "$DUMP6")" 'CONSTRAINT `staging_views_chk_1_1` CHECK (id > 0)'
+else
+  no "large constraint lookup succeeds" "normalization failed"
+fi
+rm -f "$DUMP6"
+
 echo "== rename branch selection: exact keys for new prefix, broad match for legacy (PRESS0-4144 #1) =="
 # Stub wp to capture the SQL each rename function emits, instead of hitting a database. Defined after
 # the source above so it overrides the script's own wp() wrapper. The rename functions only need it
